@@ -283,3 +283,44 @@ func BuildCatalogerSelection(expressions []string) cataloging.SelectionRequest {
 
 	return req
 }
+
+// ConvertSbom decodes an existing SBOM string (e.g. SPDX JSON, SPDX tag-value, or Syft JSON)
+// and re-encodes it into the requested target media type (e.g. CycloneDX JSON).
+func (s *Syft) ConvertSbom(rawSbom string, targetMediaType types.MediaType) (string, error) {
+	if strings.TrimSpace(rawSbom) == "" {
+		return "", nil
+	}
+
+	targetFormat, err := internaloci.GetFormat(targetMediaType)
+	if err != nil {
+		return "", err
+	}
+
+	parsedSbom, _, _, err := format.Decode(strings.NewReader(rawSbom))
+	if err != nil {
+		return "", fmt.Errorf("failed to decode SBOM for conversion: %w", err)
+	}
+
+	if s.stripCpes {
+		stripCPEs(parsedSbom)
+	}
+
+	// Honour --format-version when the conversion target is the configured family;
+	// otherwise Syft's default version of the target family applies.
+	var encoder sbom.FormatEncoder
+	if s.resolvedFormat != nil && s.resolvedFormat.Family != "" && s.resolvedFormat.Family == EffectiveFamily(targetFormat, FormatVersion{}) {
+		encoder, err = GetEncoderWithVersion(*s.resolvedFormat, targetFormat)
+	} else {
+		encoder, err = GetEncoder(targetFormat)
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve encoder for %s: %w", targetFormat, err)
+	}
+
+	encodedBytes, err := format.Encode(*parsedSbom, encoder)
+	if err != nil {
+		return "", fmt.Errorf("failed to encode SBOM to %s: %w", targetFormat, err)
+	}
+
+	return string(encodedBytes), nil
+}

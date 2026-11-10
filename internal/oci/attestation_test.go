@@ -431,3 +431,34 @@ func TestFetchSbomAttestations_BuildxImageIndex(t *testing.T) {
 	assert.Equal(t, types.MediaType("application/spdx+json"), attestations[0].MediaType)
 	assert.JSONEq(t, spdxContent, attestations[0].Sbom)
 }
+
+func TestGetFormat(t *testing.T) {
+	tests := []struct {
+		mediaType   types.MediaType
+		expected    string
+		expectError bool
+	}{
+		{GetMediaType(SyftMediaType), "json", false},
+		{GetMediaType(CycloneDXXMLMediaType), "cyclonedx", false},
+		{GetMediaType(CycloneDXJSONMediaType), "cyclonedxjson", false},
+		{GetMediaType(SPDXMediaType), "spdx", false},
+		{GetMediaType(SPDXJSONMediaType), "spdxjson", false},
+		{types.MediaType("application/octet-stream"), "", true},
+	}
+
+	for _, tc := range tests {
+		fmtStr, err := GetFormat(tc.mediaType)
+		if tc.expectError {
+			assert.Error(t, err)
+		} else {
+			assert.NoError(t, err)
+			assert.Equal(t, tc.expected, fmtStr)
+		}
+	}
+	assert.Equal(t, types.MediaType(CycloneDXXMLMediaType), GetMediaType("cyclone"))
+	assert.Equal(t, types.MediaType(CycloneDXXMLMediaType), GetMediaType("cyclonedxxml"))
+	assert.Equal(t, types.MediaType(SyftMediaType), GetMediaType("syftjson"))
+	// Formats without a media type of their own fall back to the Syft media type, never ""
+	assert.Equal(t, types.MediaType(SyftMediaType), GetMediaType("text"))
+	assert.Equal(t, types.MediaType(SyftMediaType), GetMediaType("table"))
+}

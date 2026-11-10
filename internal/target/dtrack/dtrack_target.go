@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	dtrack "github.com/DependencyTrack/client-go"
+	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/Masterminds/sprig/v3"
 	"github.com/google/uuid"
 	parser "github.com/novln/docker-parser"
@@ -391,7 +393,7 @@ func (g *DependencyTrackTarget) isPrefixMode() bool {
 }
 
 func (g *DependencyTrackTarget) ProcessSbom(ctx context.Context, tctx *target.TargetContext) error {
-	if tctx.Attestation.MediaType != "" && tctx.Attestation.MediaType != oci.CycloneDXJSONMediaType && tctx.Attestation.MediaType != oci.CycloneDXXMLMediaType {
+	if tctx.Attestation.MediaType != "" && !slices.Contains(g.SupportedMediaTypes(), tctx.Attestation.MediaType) {
 		return fmt.Errorf("%w: media type %s (scope=%s) for Dependency-Track", target.ErrUnsupportedSbom, tctx.Attestation.MediaType, tctx.Attestation.Scope)
 	}
 
@@ -1397,5 +1399,14 @@ func (g *DependencyTrackTarget) syncStageIntervalProperty(
 		"ISO-8601 deployment intervals in stage "+clusterId,
 	); err != nil {
 		logrus.WithError(err).Warnf("Could not sync deployment interval for project '%s:%s'", project.Name, project.Version)
+	}
+}
+
+// SupportedMediaTypes returns the SBOM media types accepted by Dependency-Track.
+// The first element is used by the processor as the default conversion target.
+func (g *DependencyTrackTarget) SupportedMediaTypes() []types.MediaType {
+	return []types.MediaType{
+		oci.CycloneDXJSONMediaType,
+		oci.CycloneDXXMLMediaType,
 	}
 }
