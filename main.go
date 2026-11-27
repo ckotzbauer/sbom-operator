@@ -137,6 +137,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.PersistentFlags().Bool(internal.ConfigKeyDtrackDeploymentHistory, false, "Track deployment timestamps as ISO-8601 intervals in DTrack project properties as well as a persistent `kubernetes-cluster-id` tag in the project.")
 	rootCmd.PersistentFlags().StringSlice(internal.ConfigKeySyftCatalogers, []string{}, "Syft cataloger selection expressions (e.g. 'golang,javascript' to select only those, '+sbom-cataloger' to add, or '-java-archive-cataloger' to remove from defaults).")
 	rootCmd.PersistentFlags().StringSlice(internal.ConfigKeySyftScopeRules, []string{}, "Syft cataloger scope rules in format 'scope:catalogers' (e.g. 'application:os,alpine' to apply to specific scopes). The scope is obtained from SBOM attestations (only if `--fetch-oci-attestations` is specified).")
+	rootCmd.PersistentFlags().String(internal.ConfigKeyReconcileInterval, "0s", "Interval at which running pods are reconciled against configured targets to heal external drift in informer mode (e.g. 30m, 1h). 0s disables periodic reconciliation.")
 	return rootCmd
 }
 
