@@ -529,13 +529,44 @@ func (g *DependencyTrackTarget) ProcessSbom(ctx context.Context, tctx *target.Ta
 	return err
 }
 
+// addProjectToCache ensures g.imageProjectMap is initialized, evicts any stale
+// digest entries for the same projectUUID within the same namespace, and inserts (imageId, namespace, project.UUID).
 func (g *DependencyTrackTarget) addProjectToCache(ctx context.Context, namespace string, imageId string, project dtrack.Project) error {
 	if g.imageProjectMap == nil {
-		// prepropulate imageProjectMap
-		_, err := g.LoadImages(ctx)
-		if err != nil {
+		// prepopulate imageProjectMap
+		if _, err := g.LoadImages(ctx); err != nil {
 			return err
 		}
+	}
+
+	g.evictStaleProjectDigests(namespace, imageId, project.UUID)
+	g.putProjectInCache(namespace, imageId, project.UUID)
+	return nil
+}
+
+// evictStaleProjectDigests removes stale digest entries for projectUUID within
+// the same namespace when a mutable version (e.g. SNAPSHOT) moves to a new digest.
+func (g *DependencyTrackTarget) evictStaleProjectDigests(namespace string, currentImageId string, projectUUID uuid.UUID) {
+	for oldImageId, nsMap := range g.imageProjectMap {
+		if oldImageId == currentImageId {
+			continue
+		}
+		if projects, ok := nsMap[namespace]; ok {
+			delete(projects, projectUUID)
+			if len(projects) == 0 {
+				delete(nsMap, namespace)
+				if len(nsMap) == 0 {
+					delete(g.imageProjectMap, oldImageId)
+				}
+			}
+		}
+	}
+}
+
+// putProjectInCache inserts (imageId, namespace, projectUUID) into g.imageProjectMap in O(1).
+func (g *DependencyTrackTarget) putProjectInCache(namespace string, imageId string, projectUUID uuid.UUID) {
+	if g.imageProjectMap == nil {
+		g.imageProjectMap = make(map[string]map[string]map[uuid.UUID]struct{})
 	}
 	if _, ok := g.imageProjectMap[imageId]; !ok {
 		g.imageProjectMap[imageId] = make(map[string]map[uuid.UUID]struct{})
@@ -543,8 +574,7 @@ func (g *DependencyTrackTarget) addProjectToCache(ctx context.Context, namespace
 	if _, ok := g.imageProjectMap[imageId][namespace]; !ok {
 		g.imageProjectMap[imageId][namespace] = make(map[uuid.UUID]struct{})
 	}
-	g.imageProjectMap[imageId][namespace][project.UUID] = struct{}{}
-	return nil
+	g.imageProjectMap[imageId][namespace][projectUUID] = struct{}{}
 }
 
 // TemplateData holds the context fields exposed to project name templates.
@@ -843,12 +873,22 @@ func (g *DependencyTrackTarget) LoadImages(ctx context.Context) ([]*target.Targe
 			}
 
 			if imageRelatesToCluster && sbomOperatorPropFound && len(imageId) > 0 {
+				if !g.isNamespaceMode() && len(namespaces) == 0 {
+					namespaces = []string{""}
+				}
+
+				seenNs := make(map[string]struct{}, len(namespaces))
 				for _, ns := range namespaces {
+					if _, dup := seenNs[ns]; dup {
+						continue
+					}
+					seenNs[ns] = struct{}{}
+
 					images = append(images, &target.TargetImage{
 						RegistryImage: &libk8s.RegistryImage{ImageID: imageId},
 						Namespace:     ns,
 					})
-					_ = g.addProjectToCache(ctx, ns, imageId, project)
+					g.putProjectInCache(ns, imageId, project.UUID)
 				}
 			}
 		}
@@ -926,11 +966,21 @@ func (g *DependencyTrackTarget) removeOrDeactivate(ctx context.Context, images [
 				logrus.Warnf("No project found for imageID: %s", img.ImageID)
 				continue
 			}
-
 			project, err := client.Project.Get(ctx, projectUUID)
 			if err != nil {
 				logrus.Errorf("Could not load project: %v", err)
 				continue
+			}
+
+			// Guard against stale cleanup events during rolling updates of mutable versions (e.g. SNAPSHOT): if Dependency-Track already records a newer digest on this
+			// project, drop only the stale in-memory mapping and leave the project active. Placed here (not in handleProjectDeactivation) so deactivateSiblingVersions
+			// can still deactivate older sibling versions that carry their own raw-image-id.
+			if img.ImageID != "" {
+				if currentRawId := getRawImageId(project.Tags); currentRawId != "" && currentRawId != img.ImageID {
+					logrus.Infof("Skipping cleanup of project '%s:%s' for image '%s' - already updated to '%s'", project.Name, project.Version, img.ImageID, currentRawId)
+					g.projectDeleted(&project, img)
+					continue
+				}
 			}
 
 			_ = g.handleProjectDeactivation(ctx, client, &project, img, remove)
