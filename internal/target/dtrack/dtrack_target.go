@@ -975,7 +975,9 @@ func (g *DependencyTrackTarget) removeOrDeactivate(ctx context.Context, images [
 			// Guard against stale cleanup events during rolling updates of mutable versions (e.g. SNAPSHOT): if Dependency-Track already records a newer digest on this
 			// project, drop only the stale in-memory mapping and leave the project active. Placed here (not in handleProjectDeactivation) so deactivateSiblingVersions
 			// can still deactivate older sibling versions that carry their own raw-image-id.
-			if img.ImageID != "" {
+			// The guard is skipped for projects shared with other clusters/namespaces (tag mode): raw-image-id is a single value that any of them
+			// overwrites, so a mismatch does not prove that *this* deployment moved on and its own tags must still be cleaned up.
+			if img.ImageID != "" && !g.isSharedWithOtherScope(&project, img) {
 				if currentRawId := getRawImageId(project.Tags); currentRawId != "" && currentRawId != img.ImageID {
 					logrus.Infof("Skipping cleanup of project '%s:%s' for image '%s' - already updated to '%s'", project.Name, project.Version, img.ImageID, currentRawId)
 					g.projectDeleted(&project, img)
@@ -1222,6 +1224,34 @@ func (g *DependencyTrackTarget) handleProjectDeactivation(ctx context.Context, c
 	}
 
 	return nil
+}
+
+// isSharedWithOtherScope reports whether the project is tagged for a cluster (or, in
+// non-namespace tag mode, a namespace) other than the one img belongs to. Only tag modes
+// can share a project between scopes; in prefix mode the cluster id is part of the name.
+func (g *DependencyTrackTarget) isSharedWithOtherScope(project *dtrack.Project, img *target.TargetImage) bool {
+	if !g.isTagMode() {
+		return false
+	}
+	clusterPrefix := kubernetesCluster + "="
+	podNsPrefix := podNamespaceTagKey + "="
+	expectedClusterId := g.k8sClusterId
+	if g.isNamespaceMode() {
+		expectedClusterId = g.k8sClusterId + "/" + img.Namespace
+	}
+	for _, tag := range project.Tags {
+		switch {
+		case strings.HasPrefix(tag.Name, clusterPrefix):
+			if strings.TrimPrefix(tag.Name, clusterPrefix) != expectedClusterId {
+				return true
+			}
+		case !g.isNamespaceMode() && img.Namespace != "" && strings.HasPrefix(tag.Name, podNsPrefix):
+			if strings.TrimPrefix(tag.Name, podNsPrefix) != img.Namespace {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isStillUsedInOtherNamespace checks if another namespace in the same cluster still uses this project.

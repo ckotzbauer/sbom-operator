@@ -1188,3 +1188,79 @@ func TestReconcilePods_SkipsWhenAllTargetsFailLoadImages(t *testing.T) {
 	p.reconcilePods([]libk8s.PodInfo{podInfo(pod)})
 	assert.Equal(t, 0, sc.calls, "must not scan pods when LoadImages fails for all targets")
 }
+
+// mockNoInventoryTarget behaves like the OCI target: LoadImages never reports
+// anything, so it cannot be used to detect drift.
+type mockNoInventoryTarget struct {
+	mockTarget
+}
+
+func (m *mockNoInventoryTarget) SupportsDriftDetection() bool { return false }
+
+// annotatedCachedPod returns a pod that is already annotated and whose SBOM is cached.
+func annotatedCachedPod(t *testing.T, p *Processor, kc *kubernetes.KubeClient, updated map[string]*corev1.Pod, pod *corev1.Pod) libk8s.PodInfo {
+	t.Helper()
+	kc.UpdatePodAnnotation(podInfo(pod), []string{"c1"})
+	annotated := podInfo(pod)
+	annotated.Annotations = updated[pod.Name].Annotations
+	require.True(t, kc.HasAnnotation(annotated.Annotations, annotated.Containers[0]))
+	p.imageScanned(pod.Namespace, pod.Status.ContainerStatuses[0].ImageID, []*internaloci.AttestationSbom{cdxSbom})
+	return annotated
+}
+
+// A target without an inventory (e.g. OCI) must not make every annotated pod look
+// like drift on each reconcile run.
+func TestReconcilePods_TargetWithoutInventoryDoesNotTriggerRescan(t *testing.T) {
+	origConfig := internal.OperatorConfig
+	t.Cleanup(func() { internal.OperatorConfig = origConfig })
+	internal.OperatorConfig = &internal.Config{DeleteOrphanImages: true}
+
+	const runningImg = "registry.example.io/app/cc-shell@sha256:1dc026e889"
+	pod := podWith("cc-shell-abc", "app", runningImg)
+	kc, updated := fakeKubeClient(t, pod)
+	sc := &fakeScanner{err: errors.New("syft must not run")}
+
+	healthy := &reconcileMockTarget{
+		namespaceAware: true,
+		loadImages:     []*target.TargetImage{{RegistryImage: &liboci.RegistryImage{ImageID: runningImg}, Namespace: "app"}},
+	}
+	ociLike := &mockNoInventoryTarget{}
+
+	p := &Processor{K8s: kc, sy: sc, Targets: []target.Target{healthy, ociLike}, imageMap: make(map[string]*cachedImage)}
+	annotated := annotatedCachedPod(t, p, kc, updated, pod)
+
+	p.reconcilePods([]libk8s.PodInfo{annotated})
+
+	assert.Empty(t, healthy.received, "healthy target must not be re-sent")
+	assert.Empty(t, ociLike.received, "target without inventory must not be re-sent on every reconcile")
+	assert.Equal(t, 0, sc.calls)
+}
+
+// Drift in one target must only heal that target and not re-upload to the others.
+func TestReconcilePods_DriftOnlyHealsAffectedTarget(t *testing.T) {
+	origConfig := internal.OperatorConfig
+	t.Cleanup(func() { internal.OperatorConfig = origConfig })
+	internal.OperatorConfig = &internal.Config{DeleteOrphanImages: true}
+
+	const runningImg = "registry.example.io/app/cc-shell@sha256:1dc026e889"
+	pod := podWith("cc-shell-abc", "app", runningImg)
+	kc, updated := fakeKubeClient(t, pod)
+	sc := &fakeScanner{err: errors.New("syft must not run")}
+
+	drifted := &reconcileMockTarget{namespaceAware: true} // project was deleted externally
+	healthy := &reconcileMockTarget{
+		namespaceAware: true,
+		loadImages:     []*target.TargetImage{{RegistryImage: &liboci.RegistryImage{ImageID: runningImg}, Namespace: "app"}},
+	}
+	ociLike := &mockNoInventoryTarget{}
+
+	p := &Processor{K8s: kc, sy: sc, Targets: []target.Target{drifted, healthy, ociLike}, imageMap: make(map[string]*cachedImage)}
+	annotated := annotatedCachedPod(t, p, kc, updated, pod)
+
+	p.reconcilePods([]libk8s.PodInfo{annotated})
+
+	assert.Equal(t, []string{"{cdx}"}, sbomsOf(drifted.received), "drifted target must be healed")
+	assert.Empty(t, healthy.received, "healthy target must not be re-sent")
+	assert.Empty(t, ociLike.received, "target without inventory must not be re-sent")
+	assert.Equal(t, 0, sc.calls)
+}

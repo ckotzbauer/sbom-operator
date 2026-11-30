@@ -40,6 +40,23 @@ type TargetImage struct {
 	Namespace string
 }
 
+// DriftDetectionTarget is an optional extension of Target for backends whose LoadImages
+// does not report what they hold (e.g. write-only targets such as OCI). Without an inventory
+// a missing image can't be told apart from an uploaded one, so such targets are excluded from
+// the periodic drift comparison instead of being re-sent every run. Targets not implementing
+// this interface are assumed to support drift detection.
+type DriftDetectionTarget interface {
+	SupportsDriftDetection() bool
+}
+
+// SupportsDriftDetection reports whether t can be compared against the cluster via LoadImages.
+func SupportsDriftDetection(t Target) bool {
+	if d, ok := t.(DriftDetectionTarget); ok {
+		return d.SupportsDriftDetection()
+	}
+	return true
+}
+
 // DeactivateTarget is an optional extension of Target for backends that can
 // deactivate (rather than delete) orphaned images. When ShouldDeactivateOrphans
 // returns true, the processor calls Deactivate instead of Remove during orphan

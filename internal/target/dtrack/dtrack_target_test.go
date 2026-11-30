@@ -1860,3 +1860,178 @@ func TestDeactivateSiblingVersions_DeactivatesSiblingWithOwnRawImageID(t *testin
 
 	assert.Equal(t, []string{siblingUUID.String()}, deactivated, "sibling carrying its own raw-image-id tag must still be deactivated")
 }
+
+// Another cluster (tag mode) rewrote raw-image-id after this cluster registered the project.
+// Removing the pod here must still drop this cluster's tags, while the project stays active
+// because the other cluster still uses it.
+func TestDeactivate_RawImageIDRewrittenByOtherCluster_StillCleansOwnTags(t *testing.T) {
+	projectUUID := uuid.New()
+	ownDigest := "registry.example.io/app/svc@sha256:aaa111"
+	otherDigest := "registry.example.io/app/svc@sha256:bbb222"
+
+	var patched dtrack.Project
+	patchCalls, deleteCalls := 0, 0
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/version" || r.URL.Path == "/api/v1/version":
+			_, _ = w.Write([]byte(`{"version": "4.12.0"}`))
+		case r.URL.Path == "/api/v1/project/"+projectUUID.String() && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(dtrack.Project{
+				UUID: projectUUID, Name: "svc", Version: "1.0-SNAPSHOT", Active: true,
+				Tags: []dtrack.Tag{
+					{Name: sbomOperator},
+					{Name: kubernetesCluster + "=cluster_a"},
+					{Name: kubernetesCluster + "=cluster_b"},
+					{Name: podNamespaceTagKey + "=app"},
+					{Name: rawImageId + "=" + otherDigest}, // written last by cluster_b
+				},
+			})
+		case r.URL.Path == "/api/v1/project/"+projectUUID.String() && r.Method == http.MethodPatch:
+			patchCalls++
+			_ = json.NewDecoder(r.Body).Decode(&patched)
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodDelete:
+			deleteCalls++
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer ts.Close()
+
+	g := &DependencyTrackTarget{
+		baseUrl:                   ts.URL,
+		k8sClusterId:              "cluster_a",
+		k8sClusterIdMode:          "tag",
+		manageProjectActiveStatus: true,
+		imageProjectMap: map[string]map[string]map[uuid.UUID]struct{}{
+			ownDigest: {"app": {projectUUID: {}}},
+		},
+	}
+
+	require.NoError(t, g.Remove(context.Background(), []*target.TargetImage{
+		{RegistryImage: &liboci.RegistryImage{ImageID: ownDigest}, Namespace: "app"},
+	}))
+
+	assert.Equal(t, 0, deleteCalls, "project is still used by cluster_b and must not be deleted")
+	require.Equal(t, 1, patchCalls, "own cluster/namespace tags must be removed")
+	tagNames := make([]string, 0, len(patched.Tags))
+	for _, tg := range patched.Tags {
+		tagNames = append(tagNames, tg.Name)
+	}
+	assert.NotContains(t, tagNames, kubernetesCluster+"=cluster_a")
+	assert.NotContains(t, tagNames, podNamespaceTagKey+"=app")
+	assert.Contains(t, tagNames, kubernetesCluster+"=cluster_b")
+	assert.True(t, patched.Active, "project stays active for cluster_b")
+}
+
+// Tag mode (no namespace in cluster id): ns1 runs digest A, ns2 runs digest B of the same
+// project; raw-image-id points to B. Deleting the ns1 pod must still remove the ns1 tag.
+func TestDeactivate_RawImageIDMovedByOtherNamespace_StillRemovesNamespaceTag(t *testing.T) {
+	projectUUID := uuid.New()
+	digestA := "registry.example.io/app/svc@sha256:aaa111"
+	digestB := "registry.example.io/app/svc@sha256:bbb222"
+
+	var patched dtrack.Project
+	patchCalls := 0
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/version" || r.URL.Path == "/api/v1/version":
+			_, _ = w.Write([]byte(`{"version": "4.12.0"}`))
+		case r.URL.Path == "/api/v1/project/"+projectUUID.String() && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(dtrack.Project{
+				UUID: projectUUID, Name: "svc", Version: "1.0-SNAPSHOT", Active: true,
+				Tags: []dtrack.Tag{
+					{Name: sbomOperator},
+					{Name: kubernetesCluster + "=cluster_a"},
+					{Name: podNamespaceTagKey + "=ns1"},
+					{Name: podNamespaceTagKey + "=ns2"},
+					{Name: rawImageId + "=" + digestB},
+				},
+			})
+		case r.URL.Path == "/api/v1/project/"+projectUUID.String() && r.Method == http.MethodPatch:
+			patchCalls++
+			_ = json.NewDecoder(r.Body).Decode(&patched)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer ts.Close()
+
+	g := &DependencyTrackTarget{
+		baseUrl:                   ts.URL,
+		k8sClusterId:              "cluster_a",
+		k8sClusterIdMode:          "tag",
+		manageProjectActiveStatus: true,
+		imageProjectMap: map[string]map[string]map[uuid.UUID]struct{}{
+			digestA: {"ns1": {projectUUID: {}}},
+			digestB: {"ns2": {projectUUID: {}}},
+		},
+	}
+
+	require.NoError(t, g.Deactivate(context.Background(), []*target.TargetImage{
+		{RegistryImage: &liboci.RegistryImage{ImageID: digestA}, Namespace: "ns1"},
+	}))
+
+	require.Equal(t, 1, patchCalls, "stale namespace tag of ns1 must be removed")
+	tagNames := make([]string, 0, len(patched.Tags))
+	for _, tg := range patched.Tags {
+		tagNames = append(tagNames, tg.Name)
+	}
+	assert.NotContains(t, tagNames, podNamespaceTagKey+"=ns1")
+	assert.Contains(t, tagNames, podNamespaceTagKey+"=ns2")
+	assert.Contains(t, tagNames, kubernetesCluster+"=cluster_a", "ns2 still uses the project in this cluster")
+	assert.True(t, patched.Active)
+}
+
+// Single-scope project in tag mode: a stale cleanup of the old digest must still be skipped.
+func TestDeactivate_TagMode_SingleScope_StillSkipsStaleDigest(t *testing.T) {
+	projectUUID := uuid.New()
+	oldDigest := "registry.example.io/app/svc@sha256:aaa111"
+	newDigest := "registry.example.io/app/svc@sha256:bbb222"
+	writeCalled := false
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/version" || r.URL.Path == "/api/v1/version":
+			_, _ = w.Write([]byte(`{"version": "4.12.0"}`))
+		case r.URL.Path == "/api/v1/project/"+projectUUID.String() && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(dtrack.Project{
+				UUID: projectUUID, Name: "svc", Version: "1.0-SNAPSHOT", Active: true,
+				Tags: []dtrack.Tag{
+					{Name: sbomOperator},
+					{Name: kubernetesCluster + "=cluster_a"},
+					{Name: podNamespaceTagKey + "=app"},
+					{Name: rawImageId + "=" + newDigest},
+				},
+			})
+		case r.Method == http.MethodPatch || r.Method == http.MethodPut || r.Method == http.MethodPost || r.Method == http.MethodDelete:
+			writeCalled = true
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer ts.Close()
+
+	g := &DependencyTrackTarget{
+		baseUrl:                   ts.URL,
+		k8sClusterId:              "cluster_a",
+		k8sClusterIdMode:          "tag",
+		manageProjectActiveStatus: true,
+		imageProjectMap: map[string]map[string]map[uuid.UUID]struct{}{
+			oldDigest: {"app": {projectUUID: {}}},
+		},
+	}
+
+	require.NoError(t, g.Deactivate(context.Background(), []*target.TargetImage{
+		{RegistryImage: &liboci.RegistryImage{ImageID: oldDigest}, Namespace: "app"},
+	}))
+	assert.False(t, writeCalled, "project of a single scope already moved to a newer digest must not be touched")
+}

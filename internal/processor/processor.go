@@ -358,6 +358,12 @@ func (p *Processor) scanPod(pod libk8s.PodInfo) {
 }
 
 func (p *Processor) scanPodInternal(pod libk8s.PodInfo, forceRescan bool) {
+	p.scanPodTargets(pod, forceRescan, nil)
+}
+
+// scanPodTargets is scanPodInternal restricted to the given targets (nil = all targets).
+// Restricting the upload avoids re-sending to healthy targets when only one of them drifted.
+func (p *Processor) scanPodTargets(pod libk8s.PodInfo, forceRescan bool, only map[target.Target]struct{}) {
 	p.K8s.InjectPullSecrets(pod)
 	// Only the dtrack target consumes deployment timestamps; resolve them lazily
 	// so other targets do not pay two extra Kubernetes API calls per pod per cycle.
@@ -456,6 +462,9 @@ func (p *Processor) scanPodInternal(pod libk8s.PodInfo, forceRescan bool) {
 		accepted := make(map[target.Target]bool)
 		for _, att := range attestations {
 			for _, t := range p.Targets {
+				if _, ok := only[t]; only != nil && !ok {
+					continue
+				}
 				ctx := target.NewContext(image, &pod, att, releaseTime, podTime, containerList)
 				err := t.ProcessSbom(p.runCtx(), ctx)
 				switch {
@@ -727,12 +736,23 @@ func (p *Processor) imageRemoved(imageId string, namespace string) {
 }
 
 func (p *Processor) executeSyftScans(pods []libk8s.PodInfo, allImages map[string][]*liboci.RegistryImage) {
-	p.executeSyftScansInternal(pods, allImages, false, nil)
+	p.executeSyftScansInternal(pods, allImages, nil, nil)
 }
 
-func (p *Processor) executeSyftScansInternal(pods []libk8s.PodInfo, allImages map[string][]*liboci.RegistryImage, forceRescan bool, preloaded map[target.Target][]*target.TargetImage) {
+// podKey identifies a pod in the drift map handed to executeSyftScansInternal.
+func podKey(pod libk8s.PodInfo) string {
+	return pod.PodNamespace + "/" + pod.PodName
+}
+
+// executeSyftScansInternal scans the given pods and reconciles orphans. With a non-nil drift
+// map the pods are force-rescanned, but only towards the targets listed for them.
+func (p *Processor) executeSyftScansInternal(pods []libk8s.PodInfo, allImages map[string][]*liboci.RegistryImage, drift map[string]map[target.Target]struct{}, preloaded map[target.Target][]*target.TargetImage) {
 	for _, pod := range pods {
-		p.scanPodInternal(pod, forceRescan)
+		if drift == nil {
+			p.scanPodInternal(pod, false)
+			continue
+		}
+		p.scanPodTargets(pod, true, drift[podKey(pod)])
 	}
 
 	// Build O(1) lookup sets of currently active images in the cluster
@@ -1096,27 +1116,30 @@ func (p *Processor) reconcilePods(validPods []libk8s.PodInfo) {
 	}
 
 	missingPods := make([]libk8s.PodInfo, 0)
+	drift := make(map[string]map[target.Target]struct{})
 	for _, info := range validPods {
-		podNeedsScan := false
 		for _, c := range info.Containers {
 			for _, lt := range activeTargets {
+				// Targets without an inventory can't report drift; comparing them would
+				// flag every pod on every run.
+				if !target.SupportsDriftDetection(lt.target) {
+					continue
+				}
 				expectedNs := ""
 				if lt.target.IsNamespaceAware() {
 					expectedNs = info.PodNamespace
 				}
-				if !containsImage(lt.images, expectedNs, c.Image.ImageID) {
-					podNeedsScan = true
-					break
+				if containsImage(lt.images, expectedNs, c.Image.ImageID) {
+					continue
 				}
+				key := podKey(info)
+				if drift[key] == nil {
+					drift[key] = make(map[target.Target]struct{})
+					missingPods = append(missingPods, info)
+					logrus.Debugf("Pod %s/%s needs to be analyzed", info.PodNamespace, info.PodName)
+				}
+				drift[key][lt.target] = struct{}{}
 			}
-			if podNeedsScan {
-				break
-			}
-		}
-
-		if podNeedsScan {
-			missingPods = append(missingPods, info)
-			logrus.Debugf("Pod %s/%s needs to be analyzed", info.PodNamespace, info.PodName)
 		}
 	}
 
@@ -1126,7 +1149,7 @@ func (p *Processor) reconcilePods(validPods []libk8s.PodInfo) {
 	if len(missingPods) > 0 {
 		preloaded = nil
 	}
-	p.executeSyftScansInternal(missingPods, allImages, true, preloaded)
+	p.executeSyftScansInternal(missingPods, allImages, drift, preloaded)
 }
 
 func (p *Processor) collectValidPods(informer cache.SharedIndexInformer) []libk8s.PodInfo {

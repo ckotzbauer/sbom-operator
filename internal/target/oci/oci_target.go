@@ -97,6 +97,12 @@ func (g *OciTarget) LoadImages(ctx context.Context) ([]*target.TargetImage, erro
 	return []*target.TargetImage{}, nil
 }
 
+// SupportsDriftDetection is false: LoadImages never lists the attached SBOMs, so every
+// image would look missing on each reconcile run.
+func (g *OciTarget) SupportsDriftDetection() bool {
+	return false
+}
+
 func (g *OciTarget) Remove(ctx context.Context, allImages []*target.TargetImage) error {
 	return nil
 }
