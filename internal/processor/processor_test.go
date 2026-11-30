@@ -985,14 +985,16 @@ type reconcileMockTarget struct {
 	mockTarget
 	namespaceAware bool
 	loadImages     []*target.TargetImage
+	loadErr        error
 	loadCalls      int
 	removed        []*target.TargetImage
 }
 
-func (m *reconcileMockTarget) IsNamespaceAware() bool { return m.namespaceAware }
-
 func (m *reconcileMockTarget) LoadImages(ctx context.Context) ([]*target.TargetImage, error) {
 	m.loadCalls++
+	if m.loadErr != nil {
+		return nil, m.loadErr
+	}
 	out := make([]*target.TargetImage, len(m.loadImages))
 	copy(out, m.loadImages)
 	return out, nil
@@ -1263,4 +1265,118 @@ func TestReconcilePods_DriftOnlyHealsAffectedTarget(t *testing.T) {
 	assert.Empty(t, healthy.received, "healthy target must not be re-sent")
 	assert.Empty(t, ociLike.received, "target without inventory must not be re-sent")
 	assert.Equal(t, 0, sc.calls)
+}
+
+func TestReconcilePods_UnannotatedPodUploadsToTargetWithoutInventoryOnce(t *testing.T) {
+	origConfig := internal.OperatorConfig
+	t.Cleanup(func() { internal.OperatorConfig = origConfig })
+	internal.OperatorConfig = &internal.Config{DeleteOrphanImages: true}
+
+	const runningImg = "registry.example.io/app/cc-shell@sha256:1dc026e889"
+	pod := podWith("cc-shell-abc", "app", runningImg)
+	kc, updated := fakeKubeClient(t, pod)
+	sc := &fakeScanner{sbom: "{syft}"}
+
+	dt := &reconcileMockTarget{namespaceAware: true}
+	ociLike := &mockNoInventoryTarget{}
+
+	p := &Processor{
+		K8s:      kc,
+		sy:       sc,
+		Targets:  []target.Target{dt, ociLike},
+		imageMap: make(map[string]*cachedImage),
+	}
+
+	// Initial sync with unannotated pod must deliver to BOTH dtrack and oci
+	p.reconcilePods([]libk8s.PodInfo{podInfo(pod)})
+	assert.Equal(t, []string{"{syft}"}, sbomsOf(dt.received))
+	assert.Equal(t, []string{"{syft}"}, sbomsOf(ociLike.received))
+	require.Equal(t, runningImg, updated[pod.Name].Annotations[annotationC1])
+
+	// Subsequent reconcile tick with the now-annotated pod must not re-send to oci
+	annotated := podInfo(pod)
+	annotated.Annotations = updated[pod.Name].Annotations
+	dt.received = nil
+	ociLike.received = nil
+
+	p.reconcilePods([]libk8s.PodInfo{annotated})
+	assert.Empty(t, dt.received)
+	assert.Empty(t, ociLike.received)
+	assert.Equal(t, 1, sc.calls)
+}
+
+func TestReconcilePods_WriteOnlyTargetOnly_SkipsAfterCachedWithIgnoreAnnotations(t *testing.T) {
+	origConfig := internal.OperatorConfig
+	t.Cleanup(func() { internal.OperatorConfig = origConfig })
+	internal.OperatorConfig = &internal.Config{
+		IgnoreAnnotations:  true,
+		DeleteOrphanImages: true,
+	}
+
+	const runningImg = "registry.example.io/app/cc-shell@sha256:1dc026e889"
+	pod := podWith("cc-shell-abc", "app", runningImg)
+	kc, _ := fakeKubeClient(t, pod)
+	sc := &fakeScanner{sbom: "{syft}"}
+	ociLike := &mockNoInventoryTarget{}
+
+	p := &Processor{
+		K8s:      kc,
+		sy:       sc,
+		Targets:  []target.Target{ociLike},
+		imageMap: make(map[string]*cachedImage),
+	}
+
+	// First sync uploads the running pod once
+	p.reconcilePods([]libk8s.PodInfo{podInfo(pod)})
+	assert.Equal(t, []string{"{syft}"}, sbomsOf(ociLike.received))
+	assert.Equal(t, 1, sc.calls)
+
+	// Next reconcile tick skips because the image is cached for the namespace
+	ociLike.received = nil
+	p.reconcilePods([]libk8s.PodInfo{podInfo(pod)})
+	assert.Empty(t, ociLike.received)
+	assert.Equal(t, 1, sc.calls)
+}
+
+func TestReconcilePods_PartialLoadFailureDoesNotAnnotateUnannotatedPod(t *testing.T) {
+	origConfig := internal.OperatorConfig
+	t.Cleanup(func() { internal.OperatorConfig = origConfig })
+	internal.OperatorConfig = &internal.Config{DeleteOrphanImages: true}
+
+	const runningImg = "registry.example.io/app/cc-shell@sha256:1dc026e889"
+	pod := podWith("cc-shell-abc", "app", runningImg)
+	kc, updated := fakeKubeClient(t, pod)
+	sc := &fakeScanner{sbom: "{syft}"}
+
+	dt := &reconcileMockTarget{namespaceAware: true, loadErr: errors.New("dtrack unavailable")}
+	git := &reconcileMockTarget{namespaceAware: false}
+
+	p := &Processor{
+		K8s:      kc,
+		sy:       sc,
+		Targets:  []target.Target{dt, git},
+		imageMap: make(map[string]*cachedImage),
+	}
+
+	// 1. Partial LoadImages failure: git receives the SBOM, but pod stays unannotated
+	//    and namespace is not marked processed so dt can catch up after recovery.
+	p.reconcilePods([]libk8s.PodInfo{podInfo(pod)})
+	assert.Equal(t, []string{"{syft}"}, sbomsOf(git.received))
+	assert.Empty(t, dt.received)
+	assert.Equal(t, 1, sc.calls)
+	assert.Empty(t, updated[pod.Name].Annotations, "must not annotate pod while another target failed LoadImages")
+	alreadyInNs, cached := p.getCachedAttestations("app", runningImg)
+	assert.False(t, alreadyInNs, "must not mark namespace processed on partial LoadImages failure")
+	require.Len(t, cached, 1, "scan result must remain cached for the retry")
+
+	// 2. Once dt recovers, the next reconcile delivers the cached SBOM to dt only,
+	//    without re-running Syft or re-uploading to git, and annotates the pod.
+	dt.loadErr = nil
+	git.received = nil
+
+	p.reconcilePods([]libk8s.PodInfo{podInfo(pod)})
+	assert.Equal(t, []string{"{syft}"}, sbomsOf(dt.received), "recovered target must receive cached SBOM")
+	assert.Empty(t, git.received, "already-healthy target must not be re-sent")
+	assert.Equal(t, 1, sc.calls, "must reuse cached scan result without running Syft again")
+	assert.Equal(t, runningImg, updated[pod.Name].Annotations[annotationC1], "pod should be annotated once all targets succeed")
 }

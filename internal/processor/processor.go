@@ -358,18 +358,23 @@ func (p *Processor) scanPod(pod libk8s.PodInfo) {
 }
 
 func (p *Processor) scanPodInternal(pod libk8s.PodInfo, forceRescan bool) {
-	p.scanPodTargets(pod, forceRescan, nil)
+	p.scanPodTargets(pod, forceRescan, nil, true)
 }
 
 // scanPodTargets is scanPodInternal restricted to the given targets (nil = all targets).
 // Restricting the upload avoids re-sending to healthy targets when only one of them drifted.
-func (p *Processor) scanPodTargets(pod libk8s.PodInfo, forceRescan bool, only map[target.Target]struct{}) {
+// When markProcessed is false (e.g. partial LoadImages failure during reconcile), the pod is
+// not annotated and namespaces are not marked processed so failed targets are retried later.
+func (p *Processor) scanPodTargets(pod libk8s.PodInfo, forceRescan bool, only map[target.Target]struct{}, markProcessed bool) {
 	p.K8s.InjectPullSecrets(pod)
 	// Only the dtrack target consumes deployment timestamps; resolve them lazily
 	// so other targets do not pay two extra Kubernetes API calls per pod per cycle.
 	var releaseTime, podTime time.Time
 	for _, t := range p.Targets {
 		if !internal.OperatorConfig.DtrackDeploymentHistory {
+			continue
+		}
+		if _, ok := only[t]; only != nil && !ok {
 			continue
 		}
 		if _, ok := t.(*dtrack.DependencyTrackTarget); ok {
@@ -519,7 +524,7 @@ func (p *Processor) scanPodTargets(pod libk8s.PodInfo, forceRescan bool, only ma
 		}
 
 		// Mark this namespace as processed
-		if !imageErr {
+		if !imageErr && markProcessed {
 			p.imageScanned(pod.PodNamespace, imgID, attestations)
 			for _, c := range containerList {
 				successful[c.Name] = true
@@ -736,7 +741,7 @@ func (p *Processor) imageRemoved(imageId string, namespace string) {
 }
 
 func (p *Processor) executeSyftScans(pods []libk8s.PodInfo, allImages map[string][]*liboci.RegistryImage) {
-	p.executeSyftScansInternal(pods, allImages, nil, nil)
+	p.executeSyftScansInternal(pods, allImages, nil, nil, true)
 }
 
 // podKey identifies a pod in the drift map handed to executeSyftScansInternal.
@@ -746,13 +751,13 @@ func podKey(pod libk8s.PodInfo) string {
 
 // executeSyftScansInternal scans the given pods and reconciles orphans. With a non-nil drift
 // map the pods are force-rescanned, but only towards the targets listed for them.
-func (p *Processor) executeSyftScansInternal(pods []libk8s.PodInfo, allImages map[string][]*liboci.RegistryImage, drift map[string]map[target.Target]struct{}, preloaded map[target.Target][]*target.TargetImage) {
+func (p *Processor) executeSyftScansInternal(pods []libk8s.PodInfo, allImages map[string][]*liboci.RegistryImage, drift map[string]map[target.Target]struct{}, preloaded map[target.Target][]*target.TargetImage, markProcessed bool) {
 	for _, pod := range pods {
 		if drift == nil {
 			p.scanPodInternal(pod, false)
 			continue
 		}
-		p.scanPodTargets(pod, true, drift[podKey(pod)])
+		p.scanPodTargets(pod, true, drift[podKey(pod)], markProcessed)
 	}
 
 	// Build O(1) lookup sets of currently active images in the cluster
@@ -1015,7 +1020,7 @@ func (p *Processor) handleOrphanImages(t target.Target, images []*target.TargetI
 }
 
 func (p *Processor) runInformerAsync(informer cache.SharedIndexInformer, reconcileInterval time.Duration) {
-	// p.ctx is written before the informer handlers and retryFailedScans and reconcileLoop, its only readers, start.
+	// p.ctx is written before the informer handlers, retryFailedScans, and reconcileLoop, its only readers, start.
 	ctx, cancel := context.WithCancel(context.Background())
 	p.ctx = ctx
 	stop := make(chan struct{})
@@ -1115,22 +1120,29 @@ func (p *Processor) reconcilePods(validPods []libk8s.PodInfo) {
 		return
 	}
 
+	allTargetsLoaded := len(activeTargets) == len(p.Targets)
+
 	missingPods := make([]libk8s.PodInfo, 0)
 	drift := make(map[string]map[target.Target]struct{})
 	for _, info := range validPods {
 		for _, c := range info.Containers {
 			for _, lt := range activeTargets {
-				// Targets without an inventory can't report drift; comparing them would
-				// flag every pod on every run.
 				if !target.SupportsDriftDetection(lt.target) {
-					continue
-				}
-				expectedNs := ""
-				if lt.target.IsNamespaceAware() {
-					expectedNs = info.PodNamespace
-				}
-				if containsImage(lt.images, expectedNs, c.Image.ImageID) {
-					continue
+					// Targets without an inventory (e.g. OCI) can't report external drift on
+					// already-processed pods, so skip them once the container is annotated or
+					// cached for this namespace. Unannotated pods still need their initial upload.
+					alreadyInNs, _ := p.getCachedAttestations(info.PodNamespace, c.Image.ImageID)
+					if p.K8s.HasAnnotation(info.Annotations, c) || alreadyInNs {
+						continue
+					}
+				} else {
+					expectedNs := ""
+					if lt.target.IsNamespaceAware() {
+						expectedNs = info.PodNamespace
+					}
+					if containsImage(lt.images, expectedNs, c.Image.ImageID) {
+						continue
+					}
 				}
 				key := podKey(info)
 				if drift[key] == nil {
@@ -1149,7 +1161,7 @@ func (p *Processor) reconcilePods(validPods []libk8s.PodInfo) {
 	if len(missingPods) > 0 {
 		preloaded = nil
 	}
-	p.executeSyftScansInternal(missingPods, allImages, drift, preloaded)
+	p.executeSyftScansInternal(missingPods, allImages, drift, preloaded, allTargetsLoaded)
 }
 
 func (p *Processor) collectValidPods(informer cache.SharedIndexInformer) []libk8s.PodInfo {
