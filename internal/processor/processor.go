@@ -36,6 +36,7 @@ import (
 type sbomScanner interface {
 	ExecuteSyft(img *liboci.RegistryImage, catalogers []string) (string, error)
 	MediaType() types.MediaType
+	ConvertSbom(rawSbom string, targetMediaType types.MediaType) (string, error)
 }
 
 type Processor struct {
@@ -470,8 +471,17 @@ func (p *Processor) scanPodTargets(pod libk8s.PodInfo, forceRescan bool, only ma
 				if _, ok := only[t]; only != nil && !ok {
 					continue
 				}
-				ctx := target.NewContext(image, &pod, att, releaseTime, podTime, containerList)
-				err := t.ProcessSbom(p.runCtx(), ctx)
+				// Convert into a media type the target accepts; a failed conversion counts as
+				// rejection so the Syft fallback below still applies to whole-image SBOMs.
+				targetAtt, convErr := p.ensureTargetFormat(t, att)
+				var err error
+				if convErr != nil {
+					logrus.WithError(convErr).Warnf("Failed to convert SBOM (media-type '%s', scope=%s) for target %T", att.MediaType, att.Scope, t)
+					err = fmt.Errorf("%w: conversion of media type %s failed: %v", target.ErrUnsupportedSbom, att.MediaType, convErr)
+				} else {
+					ctx := target.NewContext(image, &pod, targetAtt, releaseTime, podTime, containerList)
+					err = t.ProcessSbom(p.runCtx(), ctx)
+				}
 				switch {
 				case errors.Is(err, target.ErrUnsupportedSbom) && att.Scope == oci.ScopeAll:
 					if rejected[t] == nil {
@@ -629,6 +639,53 @@ func validateDtrackFormat(format, formatVersion string) error {
 		return nil
 	}
 	return fmt.Errorf("dependency-track only accepts CycloneDX: --%s must be one of cyclonedx, cyclone, cyclonedxxml, cyclonedxjson (got %q)", internal.ConfigKeyFormat, format)
+}
+
+// ensureTargetFormat checks whether the target accepts the attestation's current media type.
+// If the target restricts supported media types and the attestation does not match,
+// the processor converts the SBOM into the target's preferred media type before passing it to ProcessSbom.
+func (p *Processor) ensureTargetFormat(t target.Target, att *oci.AttestationSbom) (*oci.AttestationSbom, error) {
+	if att == nil || att.MediaType == "" || att.Sbom == "" {
+		return att, nil
+	}
+
+	formatTarget, ok := t.(target.FormatCapableTarget)
+	if !ok {
+		return att, nil
+	}
+
+	supported := formatTarget.SupportedMediaTypes()
+	if len(supported) == 0 {
+		return att, nil
+	}
+
+	for _, accepted := range supported {
+		if att.MediaType == accepted {
+			return att, nil
+		}
+	}
+
+	preferredMediaType := supported[0]
+	if scannerMT := p.sy.MediaType(); scannerMT != "" {
+		for _, accepted := range supported {
+			if scannerMT == accepted {
+				preferredMediaType = scannerMT
+				break
+			}
+		}
+	}
+	logrus.Infof("Converting SBOM (scope=%s) from '%s' to '%s' for target", att.Scope, att.MediaType, preferredMediaType)
+
+	convertedSbom, err := p.sy.ConvertSbom(att.Sbom, preferredMediaType)
+	if err != nil {
+		return nil, err
+	}
+
+	return &oci.AttestationSbom{
+		Scope:     att.Scope,
+		MediaType: preferredMediaType,
+		Sbom:      convertedSbom,
+	}, nil
 }
 
 func initTargets(k8s *kubernetes.KubeClient) []target.Target {

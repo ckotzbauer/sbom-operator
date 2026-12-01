@@ -8,8 +8,10 @@ import (
 	"testing"
 
 	"github.com/ckotzbauer/libk8soci/pkg/oci"
+	internaloci "github.com/ckotzbauer/sbom-operator/internal/oci"
 	"github.com/ckotzbauer/sbom-operator/internal/syft"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite" // Required for RPM database cataloging in Syft
 )
 
@@ -289,4 +291,54 @@ func TestBuildCatalogerSelection(t *testing.T) {
 	assert.Equal(t, []string{"sbom-cataloger"}, req.AddNames)
 	// "-" expressions populate RemoveNames
 	assert.Equal(t, []string{"java-archive-cataloger"}, req.RemoveNamesOrTags)
+}
+
+func TestConvertSbom_SpdxToCycloneDX(t *testing.T) {
+	s := syft.New("json", map[string]string{}, "0.0.0", nil, false).WithSyftVersion("v9.9.9")
+
+	spdxInput := `{
+		"spdxVersion": "SPDX-2.3",
+		"dataLicense": "CC0-1.0",
+		"SPDXID": "SPDXRef-DOCUMENT",
+		"name": "alpine-test",
+		"documentNamespace": "https://anchore.com/syft/image/alpine-test-123",
+		"creationInfo": {
+			"created": "2026-11-01T10:00:00Z",
+			"creators": ["Tool: syft-test"]
+		},
+		"packages": [
+			{
+				"name": "musl",
+				"SPDXID": "SPDXRef-Package-apk-musl-1",
+				"versionInfo": "1.2.4-r2",
+				"downloadLocation": "NOASSERTION"
+			}
+		]
+	}`
+
+	converted, err := s.ConvertSbom(spdxInput, internaloci.CycloneDXJSONMediaType)
+	assert.NoError(t, err)
+	assert.Contains(t, converted, `"bomFormat":"CycloneDX"`)
+	assert.Contains(t, converted, `"musl"`)
+}
+
+func TestConvertSbom_HonoursFormatVersion(t *testing.T) {
+	spdxInput := `{"spdxVersion":"SPDX-2.3","dataLicense":"CC0-1.0","SPDXID":"SPDXRef-DOCUMENT","name":"alpine-test",` +
+		`"documentNamespace":"https://anchore.com/syft/image/alpine-test-123",` +
+		`"creationInfo":{"created":"2026-11-01T10:00:00Z","creators":["Tool: syft-test"]},` +
+		`"packages":[{"name":"musl","SPDXID":"SPDXRef-Package-apk-musl-1","versionInfo":"1.2.4-r2","downloadLocation":"NOASSERTION"}]}`
+
+	fv := syft.ResolveFormatVersionWithFamily("cyclonedxjson", "1.4")
+	require.NoError(t, fv.Err)
+	s := syft.New("cyclonedxjson", map[string]string{}, "0.0.0", &fv, false).WithSyftVersion("v9.9.9")
+
+	// Target family equals the configured one: the pinned spec version is used
+	converted, err := s.ConvertSbom(spdxInput, internaloci.CycloneDXJSONMediaType)
+	require.NoError(t, err)
+	assert.Contains(t, converted, `"specVersion":"1.4"`)
+
+	// Another family keeps Syft's default version
+	other, err := s.ConvertSbom(spdxInput, internaloci.SPDXJSONMediaType)
+	require.NoError(t, err)
+	assert.Contains(t, other, `"spdxVersion":"SPDX-2.3"`)
 }

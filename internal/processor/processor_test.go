@@ -16,7 +16,9 @@ import (
 	"github.com/ckotzbauer/sbom-operator/internal"
 	"github.com/ckotzbauer/sbom-operator/internal/kubernetes"
 	internaloci "github.com/ckotzbauer/sbom-operator/internal/oci"
+	"github.com/ckotzbauer/sbom-operator/internal/syft"
 	"github.com/ckotzbauer/sbom-operator/internal/target"
+	"github.com/ckotzbauer/sbom-operator/internal/target/dtrack"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
@@ -562,6 +564,10 @@ func (f *fakeScanner) MediaType() types.MediaType {
 		return internaloci.CycloneDXJSONMediaType
 	}
 	return f.mediaType
+}
+
+func (f *fakeScanner) ConvertSbom(rawSbom string, targetMediaType types.MediaType) (string, error) {
+	return rawSbom, nil
 }
 
 func (f *fakeScanner) ExecuteSyft(img *liboci.RegistryImage, catalogers []string) (string, error) {
@@ -1379,4 +1385,52 @@ func TestReconcilePods_PartialLoadFailureDoesNotAnnotateUnannotatedPod(t *testin
 	assert.Empty(t, git.received, "already-healthy target must not be re-sent")
 	assert.Equal(t, 1, sc.calls, "must reuse cached scan result without running Syft again")
 	assert.Equal(t, runningImg, updated[pod.Name].Annotations[annotationC1], "pod should be annotated once all targets succeed")
+}
+
+func TestEnsureTargetFormat_ConvertsSpdxBeforePassingToTarget(t *testing.T) {
+	p := &Processor{
+		sy: syft.New("json", map[string]string{}, "0.0.0", nil, false),
+	}
+	dtrackTarget := dtrack.NewDependencyTrackTarget("http://localhost", "key", "", "", "", "", "cluster", "tag", "", "", "", true, false, "", false)
+
+	spdxAtt := &internaloci.AttestationSbom{
+		Scope:     internaloci.ScopeAll,
+		MediaType: internaloci.GetMediaType(internaloci.SPDXJSONMediaType),
+		Sbom: `{
+			"spdxVersion": "SPDX-2.3",
+			"dataLicense": "CC0-1.0",
+			"SPDXID": "SPDXRef-DOCUMENT",
+			"name": "test-image",
+			"documentNamespace": "https://example.com/spdx/test",
+			"creationInfo": {"created": "2026-11-01T10:00:00Z", "creators": ["Tool: buildx"]},
+			"packages": [{"name": "busybox", "SPDXID": "SPDXRef-Pkg-busybox", "versionInfo": "1.36.1", "downloadLocation": "NOASSERTION"}]
+		}`,
+	}
+
+	convertedAtt, err := p.ensureTargetFormat(dtrackTarget, spdxAtt)
+	require.NoError(t, err)
+
+	// The target receives CycloneDX JSON, while the original attestation remains untouched
+	assert.Equal(t, internaloci.GetMediaType(internaloci.CycloneDXJSONMediaType), convertedAtt.MediaType)
+	assert.Contains(t, convertedAtt.Sbom, `"bomFormat":"CycloneDX"`)
+	assert.Equal(t, internaloci.GetMediaType(internaloci.SPDXJSONMediaType), spdxAtt.MediaType)
+
+	// Already supported media type is returned as-is without re-encoding
+	sameAtt, err := p.ensureTargetFormat(dtrackTarget, convertedAtt)
+	require.NoError(t, err)
+	assert.Same(t, convertedAtt, sameAtt)
+
+	// Nil or empty attestation is returned as-is
+	nilAtt, err := p.ensureTargetFormat(dtrackTarget, nil)
+	require.NoError(t, err)
+	assert.Nil(t, nilAtt)
+
+	// Invalid SBOM payload returns an error
+	invalidAtt := &internaloci.AttestationSbom{
+		Scope:     internaloci.ScopeAll,
+		MediaType: internaloci.GetMediaType(internaloci.SPDXJSONMediaType),
+		Sbom:      "not-a-valid-sbom",
+	}
+	_, err = p.ensureTargetFormat(dtrackTarget, invalidAtt)
+	assert.Error(t, err)
 }
