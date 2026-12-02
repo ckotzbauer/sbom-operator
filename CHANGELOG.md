@@ -1,3 +1,31 @@
+## Version 0.51.0 (2026-12-02)
+
+### Features and improvements
+
+* [[`262ebbbb`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/262ebbbb)] - **feat**: Support direct in-toto sbom attestation statements (#1110)
+
+### Dependency updates
+
+* [[`9e5068ab`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/9e5068ab)] - **deps**: update ckotzbauer&#x2F;sbom-operator digest to 6bcc006 (#1147)
+* [[`9e7a2b14`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/9e7a2b14)] - **deps**: update ckotzbauer&#x2F;helm-charts digest to d89235f (#1138)
+* [[`71973f1c`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/71973f1c)] - **deps**: update aws-sdk-go-v2 monorepo (#1148)
+* [[`af45ac32`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/af45ac32)] - **deps**: update sigstore&#x2F;cosign-installer action to v4.1.4 (#1143)
+* [[`6bcc0061`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/6bcc0061)] - **deps**: update ckotzbauer&#x2F;sbom-operator digest to 65b7143 (#1146)
+* [[`65b71431`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/65b71431)] - **deps**: update ckotzbauer&#x2F;sbom-operator digest to 8040642 (#1145)
+* [[`80406426`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/80406426)] - **deps**: update module modernc.org&#x2F;sqlite to v1.63.0 (#1144)
+* [[`59076647`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/59076647)] - **deps**: update kubernetes versions to v0.37.3 (#1142)
+* [[`8e705421`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/8e705421)] - **deps**: update ckotzbauer&#x2F;actions-toolkit action to v0.58.3 (#1141)
+* [[`47a5aeb9`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/47a5aeb9)] - **deps**: update aws-sdk-go-v2 monorepo (#1140)
+* [[`2eefc7ad`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/2eefc7ad)] - **deps**: update github.com&#x2F;ckotzbauer&#x2F;libstandard digest to 5663f19 (#1139)
+* [[`e07126a8`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/e07126a8)] - **deps**: update ckotzbauer&#x2F;sbom-operator digest to 2128c22 (#1135)
+
+### Common changes
+
+* [[`dd02b0dd`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/dd02b0dd)] - **dtrack,processor**: prevent deactivation of updated mutable version (#1137)
+* [[`2128c22f`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/2128c22f)] - **kubernetes**: keep container images in pod informer transform (#1136)
+* [[`b3a2e272`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/b3a2e272)] - **processor**: handle unannotated write-only targets and partial LoadImages failures during reconcile (#1149)
+
+
 ## Version 0.50.2 (2026-11-24)
 
 ### Dependency updates
