@@ -57,10 +57,10 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Setup Syft
-        uses: ckotzbauer/actions-toolkit/setup-syft@f5a14d385a1f71e8120fd6568b8a85df921b6db3 # 0.58.3
+        uses: ckotzbauer/actions-toolkit/setup-syft@6e7ef592313184986c690f8b3951e51e091e51a2 # 0.58.4
 
       - name: Build and push image
-        uses: ckotzbauer/actions-toolkit/docker@f5a14d385a1f71e8120fd6568b8a85df921b6db3 # 0.58.3
+        uses: ckotzbauer/actions-toolkit/docker@6e7ef592313184986c690f8b3951e51e091e51a2 # 0.58.4
         with:
           ghcr-password: ${{ secrets.ghcr-password }}
           dockerhub-user: ${{ secrets.dockerhub-user }}
@@ -74,7 +74,7 @@ jobs:
           tags: ${{ inputs.docker-tags }}
 
       - name: Generate SBOM
-        uses: ckotzbauer/actions-toolkit/sbom@f5a14d385a1f71e8120fd6568b8a85df921b6db3 # 0.58.3
+        uses: ckotzbauer/actions-toolkit/sbom@6e7ef592313184986c690f8b3951e51e091e51a2 # 0.58.4
         with:
           images: ${{ inputs.docker-tags }}
           sign: true

@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   auto-release:
-    uses: ckotzbauer/actions-toolkit/.github/workflows/toolkit-auto-release.yml@f5a14d385a1f71e8120fd6568b8a85df921b6db3 # 0.58.3
+    uses: ckotzbauer/actions-toolkit/.github/workflows/toolkit-auto-release.yml@6e7ef592313184986c690f8b3951e51e091e51a2 # 0.58.4
     with:
       release-workflow: create-release.yml
     secrets:
