@@ -389,7 +389,8 @@ func TestIdentifyParentProjectUuid_ContainerSpecificPrecedence(t *testing.T) {
 
 	// Verify deterministic precedence across multiple runs (independent of Go map iteration order)
 	for i := 0; i < 20; i++ {
-		actualUUID := g.identifyParentProjectUuid(context.Background(), ctx, nil)
+		actualUUID, err := g.identifyParentProjectUuid(context.Background(), ctx, nil)
+		require.NoError(t, err)
 		require.NotNil(t, actualUUID)
 		assert.Equal(t, containerSpecificUUID, *actualUUID, "Container-specific parent annotation must always take precedence over pod-wide annotation")
 	}

@@ -161,18 +161,22 @@ func (g *DependencyTrackTarget) ValidateConfig() error {
 		}
 	}
 	if g.defaultParentProject != "" {
-		uuid, err := uuid.Parse(g.defaultParentProject)
-		if err != nil {
-			return fmt.Errorf(
-				"default parent project is not a valid UUID",
-			)
+		// Anything that is not a UUID is a project name, which is only resolved when an SBOM
+		// is uploaded: the project may not exist yet when the operator starts.
+		if parsed, err := uuid.Parse(g.defaultParentProject); err == nil {
+			g.defaultParentProjectParsed = &parsed
+		} else {
+			name, _ := getNameAndVersionFromString(g.defaultParentProject, ":")
+			if name == "" {
+				return fmt.Errorf("%s: %q is neither a UUID nor a project name", internal.ConfigKeyDefaultParentProject, g.defaultParentProject)
+			}
+			g.defaultParentProjectParsed = nil
 		}
-		g.defaultParentProjectParsed = &uuid
 	} else {
 		g.defaultParentProjectParsed = nil
 	}
 
-	if g.manageProjectActiveStatus && g.parentProjectAnnotationKey == "" && g.defaultParentProjectParsed == nil {
+	if g.manageProjectActiveStatus && g.parentProjectAnnotationKey == "" && g.defaultParentProject == "" {
 		return fmt.Errorf(
 			"%s is enabled but no parent project is configured (set %s or %s)",
 			internal.ConfigKeyDependencyTrackManageProjectActiveStatus,
@@ -289,7 +293,7 @@ func (g *DependencyTrackTarget) identifyProjectNameAndVersion(ctx *target.Target
 	return projectName, version
 }
 
-func (g *DependencyTrackTarget) identifyParentProjectUuid(ctx context.Context, tctx *target.TargetContext, client *dtrack.Client) *uuid.UUID {
+func (g *DependencyTrackTarget) identifyParentProjectUuid(ctx context.Context, tctx *target.TargetContext, client *dtrack.Client) (*uuid.UUID, error) {
 	if g.parentProjectAnnotationKey != "" && tctx.Pod != nil {
 		logrus.Debugf("Try to set parent project by configured annotationkey %s", g.parentProjectAnnotationKey)
 
@@ -337,7 +341,7 @@ func (g *DependencyTrackTarget) identifyParentProjectUuid(ctx context.Context, t
 			// Directly return if the resolved parent project name is already a valid UUID
 			parentProjectUuid, err := uuid.Parse(parentProjectName)
 			if err == nil {
-				return &parentProjectUuid
+				return &parentProjectUuid, nil
 			}
 
 			// Only check for explicit version if the annotation value actually contained ":"
@@ -372,12 +376,50 @@ func (g *DependencyTrackTarget) identifyParentProjectUuid(ctx context.Context, t
 				}
 				if found {
 					logrus.Infof("Found parent project with name \"%s\" and UUID \"%s\" for image \"%s\"", parentProjectName, parentProject.UUID, tctx.Image.Image)
-					return &parentProject.UUID
+					return &parentProject.UUID, nil
 				}
 			}
 		}
 	}
-	return g.defaultParentProjectParsed
+	return g.resolveDefaultParentProject(ctx, client)
+}
+
+// resolveDefaultParentProject returns the UUID of the configured default parent project
+// (nil if none is configured). A name is looked up on every call, so that a project which
+// is created or recreated later is picked up without restarting the operator.
+func (g *DependencyTrackTarget) resolveDefaultParentProject(ctx context.Context, client *dtrack.Client) (*uuid.UUID, error) {
+	if g.defaultParentProjectParsed != nil || g.defaultParentProject == "" {
+		return g.defaultParentProjectParsed, nil
+	}
+
+	name, version := getNameAndVersionFromString(g.defaultParentProject, ":")
+	if version != "" {
+		project, err := client.Project.Lookup(ctx, name, version)
+		if err != nil {
+			return nil, fmt.Errorf("could not find default parent project %q with version %q: %w", name, version, err)
+		}
+		return &project.UUID, nil
+	}
+
+	// Not limited to root projects, as the parent may itself be a child (e.g. of a "clusters" project).
+	projects, err := client.Project.GetProjectsForName(ctx, name, false, false)
+	if err != nil {
+		return nil, fmt.Errorf("could not look up default parent project %q: %w", name, err)
+	}
+	// Dependency-Track allows one project without version per name, regardless of its position in the hierarchy.
+	for i := range projects {
+		if projects[i].Version == "" {
+			return &projects[i].UUID, nil
+		}
+	}
+	switch len(projects) {
+	case 0:
+		return nil, fmt.Errorf("default parent project %q does not exist or is not accessible", name)
+	case 1:
+		return &projects[0].UUID, nil
+	default:
+		return nil, fmt.Errorf("default parent project %q is ambiguous (%d versions found), use \"name:version\"", name, len(projects))
+	}
 }
 
 func (g *DependencyTrackTarget) isTagMode() bool {
@@ -423,7 +465,13 @@ func (g *DependencyTrackTarget) ProcessSbom(ctx context.Context, tctx *target.Ta
 		}
 	}
 
-	parentUuid := g.identifyParentProjectUuid(ctx, tctx, client)
+	// Fail instead of uploading without parent: the image would be marked as processed
+	// and the project would stay at the root level.
+	parentUuid, err := g.identifyParentProjectUuid(ctx, tctx, client)
+	if err != nil {
+		logrus.WithError(err).Errorf("Could not determine parent project for '%s:%s'", projectName, version)
+		return err
+	}
 	if !skipUpload {
 		logrus.Infof("Sending SBOM to Dependency Track (project=%s, version=%s, parent=%s)", projectName, version, parentUuid)
 		uploadToken, err := client.BOM.PostBom(
