@@ -166,7 +166,7 @@ func (p *Processor) ListenForPods() {
 			newInfo.Containers, removedContainers = getChangedContainers(oldInfo, newInfo)
 			p.scanMu.Lock()
 			p.scanPod(newInfo)
-			p.cleanupImagesIfNeeded(removedContainers, oldInfo.PodNamespace, informer.GetStore().List())
+			p.cleanupImagesIfNeeded(removedContainers, oldInfo.PodNamespace, informer.GetStore().List(), containerStopTimesByImage(newPod, removedContainers, false))
 			p.scanMu.Unlock()
 		},
 		DeleteFunc: func(obj interface{}) {
@@ -181,7 +181,7 @@ func (p *Processor) ListenForPods() {
 			info := p.K8s.Client.ExtractPodInfos(*pod)
 			logrus.Tracef("Pod %s/%s was removed.", info.PodNamespace, info.PodName)
 			p.scanMu.Lock()
-			p.cleanupImagesIfNeeded(info.Containers, info.PodNamespace, informer.GetStore().List())
+			p.cleanupImagesIfNeeded(info.Containers, info.PodNamespace, informer.GetStore().List(), containerStopTimesByImage(pod, info.Containers, true))
 			p.scanMu.Unlock()
 		},
 	})
@@ -368,20 +368,20 @@ func (p *Processor) scanPodInternal(pod libk8s.PodInfo, forceRescan bool) {
 // not annotated and namespaces are not marked processed so failed targets are retried later.
 func (p *Processor) scanPodTargets(pod libk8s.PodInfo, forceRescan bool, only map[target.Target]struct{}, markProcessed bool) {
 	p.K8s.InjectPullSecrets(pod)
-	// Only the dtrack target consumes deployment timestamps; resolve them lazily
-	// so other targets do not pay two extra Kubernetes API calls per pod per cycle.
+	// Only the dtrack target consumes deployment timestamps. They are resolved lazily on the
+	// first actual upload, so pods whose containers are all annotated or cached cost no
+	// Kubernetes API calls (two per resolution) in the informer, retry and reconcile paths.
 	var releaseTime, podTime time.Time
-	for _, t := range p.Targets {
-		if !internal.OperatorConfig.DtrackDeploymentHistory {
-			continue
+	timesResolved := false
+	resolveTimesFor := func(t target.Target) {
+		if timesResolved || !internal.OperatorConfig.DtrackDeploymentHistory {
+			return
 		}
-		if _, ok := only[t]; only != nil && !ok {
-			continue
+		if _, ok := t.(*dtrack.DependencyTrackTarget); !ok {
+			return
 		}
-		if _, ok := t.(*dtrack.DependencyTrackTarget); ok {
-			releaseTime, podTime = p.K8s.ResolvePodTimestamps(context.Background(), pod)
-			break
-		}
+		timesResolved = true
+		releaseTime, podTime = p.K8s.ResolvePodTimestamps(p.runCtx(), pod)
 	}
 	// Group containers by ImageID to avoid duplicate scans within the same pod
 	containersByImageID := make(map[string][]*libk8s.ContainerInfo)
@@ -479,6 +479,7 @@ func (p *Processor) scanPodTargets(pod libk8s.PodInfo, forceRescan bool, only ma
 					logrus.WithError(convErr).Warnf("Failed to convert SBOM (media-type '%s', scope=%s) for target %T", att.MediaType, att.Scope, t)
 					err = fmt.Errorf("%w: conversion of media type %s failed: %v", target.ErrUnsupportedSbom, att.MediaType, convErr)
 				} else {
+					resolveTimesFor(t)
 					ctx := target.NewContext(image, &pod, targetAtt, releaseTime, podTime, containerList)
 					err = t.ProcessSbom(p.runCtx(), ctx)
 				}
@@ -526,6 +527,7 @@ func (p *Processor) scanPodTargets(pod libk8s.PodInfo, forceRescan bool, only ma
 				}
 				p.imageMap[imgID].fallback = fallback
 			}
+			resolveTimesFor(t)
 			ctx := target.NewContext(image, &pod, fallback, releaseTime, podTime, containerList)
 			if err := t.ProcessSbom(p.runCtx(), ctx); err != nil {
 				imageErr = true
@@ -688,6 +690,18 @@ func (p *Processor) ensureTargetFormat(t target.Target, att *oci.AttestationSbom
 	}, nil
 }
 
+// warnOrphanFlagConflict logs when both delete-orphan-images and dtrack-manage-project-active-status
+// are set. The latter takes precedence for dtrack: orphans are deactivated, never deleted, so that
+// version and deployment history are preserved. Returns true if the warning was logged.
+func warnOrphanFlagConflict(deleteOrphanImages, manageProjectActiveStatus bool) bool {
+	if !deleteOrphanImages || !manageProjectActiveStatus {
+		return false
+	}
+	logrus.Warnf("Both --%s and --%s are set: for the dtrack target the latter takes precedence, orphaned projects are deactivated and NOT deleted (version and deployment history is kept). Unset --%s to silence this warning.",
+		internal.ConfigKeyDeleteOrphanImages, internal.ConfigKeyDependencyTrackManageProjectActiveStatus, internal.ConfigKeyDeleteOrphanImages)
+	return true
+}
+
 func initTargets(k8s *kubernetes.KubeClient) []target.Target {
 	targets := make([]target.Target, 0)
 
@@ -728,11 +742,21 @@ func initTargets(k8s *kubernetes.KubeClient) []target.Target {
 			manageProjectActiveStatus := internal.OperatorConfig.DtrackManageProjectActiveStatus
 			templateProjectName := internal.OperatorConfig.DtrackTemplatedProjectName
 			deploymentTimestampsEnabled := internal.OperatorConfig.DtrackDeploymentHistory
+			warnOrphanFlagConflict(internal.OperatorConfig.DeleteOrphanImages, manageProjectActiveStatus)
+			gapTolerance := dtrack.DefaultDeploymentGapTolerance
+			if raw := strings.TrimSpace(internal.OperatorConfig.DtrackDeploymentGapTolerance); raw != "" {
+				parsed, perr := time.ParseDuration(raw)
+				if perr != nil || parsed < 0 {
+					logrus.Fatalf("Invalid value for %s: %q", internal.ConfigKeyDtrackDeploymentGapTolerance, raw)
+				}
+				gapTolerance = parsed
+			}
 			wifTokenFile := internal.OperatorConfig.DtrackWifTokenFile
 			wifProvider := internal.OperatorConfig.DtrackWifProvider
 			wifServiceAccount := internal.OperatorConfig.DtrackWifServiceAccount
 			wifJwtHeader := internal.OperatorConfig.DtrackWifJwtHeader
 			t := dtrack.NewDependencyTrackTarget(baseUrl, apiKey, podLabelTagMatcher, caCertFile, clientCertFile, clientKeyFile, k8sClusterId, k8sClusterIdMode, defaultParentProject, parentProjectAnnotationKey, projectNameAnnotationKey, useShortName, manageProjectActiveStatus, templateProjectName, deploymentTimestampsEnabled).
+				WithDeploymentGapTolerance(gapTolerance).
 				WithWorkloadIdentity(wifTokenFile, wifProvider, wifServiceAccount).
 				WithWorkloadIdentityJwtHeader(wifJwtHeader)
 			err = validateDtrackFormat(internal.OperatorConfig.Format, internal.OperatorConfig.FormatVersion)
@@ -975,7 +999,75 @@ func containsContainerImage(containers []*libk8s.ContainerInfo, image string) bo
 	return false
 }
 
-func (p *Processor) cleanupImagesIfNeeded(removedContainers []*libk8s.ContainerInfo, namespace string, allPods []interface{}) {
+// containerStopTimesByImage returns, per ImageID of the given containers, when that image stopped
+// running in pod. An ImageID is absent from the result if the time is unknown (the target then
+// falls back to the time the removal was detected).
+//   - deleted == true (pod delete event): the latest FinishedAt of the current terminated state,
+//     but only if every removed container using that image has terminated; otherwise (e.g. forced
+//     deletion, eviction: the container is still reported as running) the pod's DeletionTimestamp.
+//   - deleted == false (in-place image update): the container name now runs the new image, so the
+//     old instance's end is in LastTerminationState.
+//
+// Grouping by ImageID ensures that an earlier-terminated init container or sidecar never pulls
+// back the stop time of another image, or of a still-running container using the same image.
+// Results are never in the future (clock skew, DeletionTimestamp is the grace deadline).
+func containerStopTimesByImage(pod *corev1.Pod, containers []*libk8s.ContainerInfo, deleted bool) map[string]time.Time {
+	byImage := make(map[string][]*libk8s.ContainerInfo)
+	for _, c := range containers {
+		if c != nil && c.Image != nil {
+			byImage[c.Image.ImageID] = append(byImage[c.Image.ImageID], c)
+		}
+	}
+
+	statusByName := make(map[string]corev1.ContainerStatus, len(pod.Status.ContainerStatuses)+len(pod.Status.InitContainerStatuses)+len(pod.Status.EphemeralContainerStatuses))
+	for _, group := range [][]corev1.ContainerStatus{pod.Status.ContainerStatuses, pod.Status.InitContainerStatuses, pod.Status.EphemeralContainerStatuses} {
+		for _, st := range group {
+			statusByName[st.Name] = st
+		}
+	}
+
+	now := time.Now()
+	result := make(map[string]time.Time, len(byImage))
+	for imageID, imgContainers := range byImage {
+		var latest time.Time
+		allTerminated := true
+		for _, c := range imgContainers {
+			st, ok := statusByName[c.Name]
+			if !ok {
+				allTerminated = false
+				continue
+			}
+			term := st.LastTerminationState.Terminated
+			if deleted {
+				term = st.State.Terminated
+			}
+			if term == nil || term.FinishedAt.IsZero() {
+				allTerminated = false
+				continue
+			}
+			if term.FinishedAt.After(latest) {
+				latest = term.FinishedAt.Time
+			}
+		}
+
+		if !allTerminated || latest.IsZero() {
+			latest = time.Time{}
+			if deleted && pod.DeletionTimestamp != nil {
+				latest = pod.DeletionTimestamp.Time
+			}
+		}
+		if latest.IsZero() {
+			continue
+		}
+		if latest.After(now) {
+			latest = now
+		}
+		result[imageID] = latest.UTC()
+	}
+	return result
+}
+
+func (p *Processor) cleanupImagesIfNeeded(removedContainers []*libk8s.ContainerInfo, namespace string, allPods []interface{}, removedAtByImage map[string]time.Time) {
 	if len(removedContainers) == 0 {
 		return
 	}
@@ -1008,6 +1100,7 @@ func (p *Processor) cleanupImagesIfNeeded(removedContainers []*libk8s.ContainerI
 			namespaceOrphans = append(namespaceOrphans, &target.TargetImage{
 				RegistryImage: c.Image,
 				Namespace:     namespace,
+				RemovedAt:     removedAtByImage[c.Image.ImageID],
 			})
 			// Remove only this namespace association from the cache. If no other namespace uses it, ImageRemoved automatically deletes the whole entry.
 			p.imageRemoved(c.Image.ImageID, namespace)
@@ -1019,6 +1112,7 @@ func (p *Processor) cleanupImagesIfNeeded(removedContainers []*libk8s.ContainerI
 			globalOrphans = append(globalOrphans, &target.TargetImage{
 				RegistryImage: c.Image,
 				Namespace:     "",
+				RemovedAt:     removedAtByImage[c.Image.ImageID],
 			})
 			logrus.Debugf("Image %s marked for global removal", c.Image.ImageID)
 		}
@@ -1051,16 +1145,23 @@ func (p *Processor) handleOrphanImages(t target.Target, images []*target.TargetI
 
 	actualOrphanedImages := images
 	if !t.IsNamespaceAware() {
-		seen := make(map[string]struct{}, len(images))
+		seen := make(map[string]*target.TargetImage, len(images))
 		actualOrphanedImages = make([]*target.TargetImage, 0, len(images))
 		for _, img := range images {
-			if _, exists := seen[img.ImageID]; !exists {
-				seen[img.ImageID] = struct{}{}
-				actualOrphanedImages = append(actualOrphanedImages, &target.TargetImage{
-					RegistryImage: img.RegistryImage,
-					Namespace:     "",
-				})
+			if merged, exists := seen[img.ImageID]; exists {
+				// The image stopped running when its last instance stopped.
+				if img.RemovedAt.After(merged.RemovedAt) {
+					merged.RemovedAt = img.RemovedAt
+				}
+				continue
 			}
+			merged := &target.TargetImage{
+				RegistryImage: img.RegistryImage,
+				Namespace:     "",
+				RemovedAt:     img.RemovedAt,
+			}
+			seen[img.ImageID] = merged
+			actualOrphanedImages = append(actualOrphanedImages, merged)
 		}
 	}
 
