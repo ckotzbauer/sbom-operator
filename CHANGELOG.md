@@ -1,3 +1,15 @@
+## Version 0.51.1 (2026-12-08)
+
+### Dependency updates
+
+* [[`448a43de`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/448a43de)] - **deps**: update alpine docker tag to v3.25 (#1156)
+* [[`7de59b11`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/7de59b11)] - **deps**: update module modernc.org&#x2F;sqlite to v1.64.0 (#1154)
+* [[`0d121553`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/0d121553)] - **deps**: update ckotzbauer&#x2F;actions-toolkit action to v0.58.4 (#1153)
+* [[`76e8688c`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/76e8688c)] - **deps**: update aws-sdk-go-v2 monorepo (#1152)
+* [[`d40cb342`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/d40cb342)] - **deps**: update ckotzbauer&#x2F;sbom-operator digest to dc627ab (#1151)
+* [[`3fc76558`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/3fc76558)] - **deps**: update ckotzbauer&#x2F;helm-charts digest to 0588713 (#1150)
+
+
 ## Version 0.51.0 (2026-12-02)
 
 ### Features and improvements
