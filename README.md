@@ -69,6 +69,7 @@ All parameters are cli-flags. The flags can be configured as args or as environm
 | `targets` | `false` | `git` | Comma-delimited list of targets to sent the generated SBOMs to. Possible targets `git`, `dtrack`, `oci`, `configmap`. Ignored with a `job-image` |
 | `pod-label-selector` | `false` | `""` | Kubernetes Label-Selector for pods. |
 | `namespace-label-selector` | `false` | `""` | Kubernetes Label-Selector for namespaces. |
+| `namespaces` | `false` | `[]` | Kubernetes namespaces to scan (comma-delimited or flag used multiple times, env `SBOM_NAMESPACES`). With this option the operator needs permissions only in these namespaces, see [Restrict to namespaces](#restrict-to-namespaces). Cannot be combined with `namespace-label-selector`. |
 | `fallback-pull-secret` | `false` | `""` | Kubernetes Pull-Secret Name to load as a fallback when all others fail (must be in the same namespace as the sbom-operator) |
 | `registry-proxy` | `false` | `[]` | Proxy-Registry-Hosts to use. Flag can be used multiple times. Value-Mapping e.g. `docker.io=ghcr.io` |
 | `delete-orphan-images` | `false` | `true` | Delete orphan images automatically |
@@ -266,6 +267,50 @@ All options from [github.com/robfig/cron](https://github.com/robfig/cron) are al
 When you omit the `cron` flag, the operator uses a Cache-Informer to process changed pods immediately. In this mode there's also
 a one-time analysis at startup to sync the targets with the actual cluster-state. If you configured a job-image there's no initial
 startup sync.
+
+### Restrict to namespaces
+
+By default the operator needs cluster-wide permissions: the informer lists and watches pods in all namespaces, and with
+`namespace-label-selector` it also lists namespaces. If you only have access to specific namespaces, set `namespaces`:
+
+```yaml
+namespaces:
+  - team-a
+  - team-b
+```
+
+The operator starts one pod informer per namespace (informer mode) or lists the pods of these namespaces (cron mode).
+It does not call the namespaces API at all, so a `Role` and `RoleBinding` in each namespace is enough:
+
+| Resource | Verbs | Needed for |
+| --- | --- | --- |
+| `pods` | `get`, `list`, `watch`, `update` | Image discovery and the processed-annotation (`watch` only in informer mode) |
+| `secrets` | `get` | Image-Pull-Secrets (also in the operator namespace for `fallback-pull-secret`) |
+| `replicasets` (`apps`) | `get` | Release timestamp of the Dependency-Track target (optional, falls back to the pod time) |
+
+At startup the operator checks every configured namespace and exits with a clear error otherwise, instead of retrying
+forbidden requests: pods must be listable, and in informer mode watchable; the `update` permission on pods is verified with a
+`SelfSubjectAccessReview` (skipped with a warning if the operator may not create reviews). If the operator can also read
+namespaces, a namespace that does not exist (typo) is reported, too. In cron mode the check runs at startup and before every
+run; if it fails, the run is skipped, so that a namespace that can not be listed does not look like a namespace without pods.
+The `configmap` target lists ConfigMaps cluster-wide and cannot be used with namespace-only permissions.
+
+With `--job-image` the operator additionally needs `create` on `secrets` and `jobs` and `get` on `jobs` in its own namespace
+(`POD_NAMESPACE`), regardless of `namespaces`.
+
+Pull secrets are read from the pods' `imagePullSecrets`. Secrets of a `ServiceAccount` are already copied into the pod spec
+by Kubernetes, so no permission on `serviceaccounts` is needed.
+
+> **Empty inventory:** The orphan cleanup works on what the operator sees. If it sees no pods in a configured namespace (wrong
+> name together with cluster-wide permissions, revoked permissions after the start, a namespace that was deleted), everything
+> in the target that belongs to it is removed or deactivated. Check the namespace names, and disable the cleanup
+> (`delete-orphan-images=false`, without `dtrack-manage-project-active-status`) if the target must never lose data.
+
+> **Several operators with a shared target:** The orphan cleanup (`delete-orphan-images`, enabled by default, and
+> `dtrack-manage-project-active-status`) removes or deactivates everything in the target that is not running in the
+> namespaces of the operator. If several operator instances, each with its own `namespaces`, write into the same
+> Dependency-Track instance or Git path with the same `kubernetes-cluster-id`, they remove each other's projects and
+> files. Use a different `kubernetes-cluster-id` (or target path) per instance, or disable the cleanup.
 
 
 ### AWS ECR (IRSA / Pod Identity)

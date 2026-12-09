@@ -132,6 +132,8 @@ After processing, pods are annotated with `ckotzbauer.sbom-operator.io/<containe
 
 When `--namespace-label-selector` is configured, the processor maintains a thread-safe map of allowed namespaces (`sync.RWMutex`). A separate namespace informer dynamically tracks label changes.
 
+When `--namespaces` is configured (static list, mutually exclusive with the label selector), the operator starts one pod informer per namespace (`kubernetes.PodInformers`, a read-only `multiStore` merges the stores) and never calls the namespaces API, so only namespaced RBAC is needed. At startup `CheckPodAccess` verifies list access and exits with a clear error instead of retrying forbidden requests.
+
 ### Registry Proxy Support
 
 The `--registry-proxy` flag maps source registries to proxy registries (e.g., `docker.io=my-proxy.com:5000`). Applied before Syft pulls images, then reverted for storage.
