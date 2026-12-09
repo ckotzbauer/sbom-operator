@@ -590,12 +590,17 @@ func (g *DependencyTrackTarget) ProcessSbom(ctx context.Context, tctx *target.Ta
 		project.IsLatest = dtrack.OptionalBoolOf(true)
 	}
 
-	// A failed update is returned so the pod stays unannotated and is retried. Otherwise raw-image-id
-	// and the tags would stay outdated, and a later cleanup could treat the running image as an orphan.
-	// Retrying is safe: the upload is idempotent and so is the interval sync (see above).
+	// With deployment history or active-status management the update is essential: a stale
+	// raw-image-id breaks rolling-release detection and lets a later cleanup treat the running image
+	// as an orphan. There a failed update is returned, so the pod stays unannotated and is retried
+	// (safe: the upload is idempotent and so is the interval sync, see above).
+	// Without them only tags are lost. An API key that may upload BOMs but not manage projects must
+	// keep working, so the failure is only logged and the pod is annotated, as before.
 	if _, err = client.Project.Update(ctx, project); err != nil {
 		logrus.WithError(err).Errorf("Could not update project '%s:%s'", project.Name, project.Version)
-		return err
+		if g.deploymentHistoryEnabled || g.manageProjectActiveStatus {
+			return err
+		}
 	}
 
 	if g.manageProjectActiveStatus {

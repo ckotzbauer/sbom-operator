@@ -545,9 +545,11 @@ KPI calculations like Mean Time to Remediation (MTTR) or SLA compliance can be d
 4. **Rollbacks:**
    A rollback reuses an old ReplicaSet, so the start of the new interval is the creation time of the new **pod** (not the ReplicaSet) and never earlier than the end of the previous interval.
 5. **Short interruptions are not redeployments:**
-   If a new pod starts within `--dtrack-deployment-gap-tolerance` (default `2m`) after the interval was closed (pod restart, `Recreate` strategy, node drain), the closed interval is re-opened instead of appending a new one. Longer gaps are recorded as a real redeployment.
+   If a new pod starts within `--dtrack-deployment-gap-tolerance` (default `2m`) after the interval was closed (pod restart, `Recreate` strategy, node drain), the closed interval is re-opened instead of appending a new one. Longer gaps are recorded as a real redeployment. The default applies to everyone using `--dtrack-deployment-history`: after an upgrade a restart within two minutes extends the previous interval instead of adding a new one. Set `--dtrack-deployment-gap-tolerance=0s` to keep recording every restart as a deployment.
 6. **Rolling releases of the same version:**
    If a project already exists (same name and version) but the pod runs a different image (`raw-image-id` tag differs, e.g. a new build of a `-SNAPSHOT` or `latest` version), this is a new release: the open interval ends when the new pod was created and a new one starts there (`start/new-pod-start,new-pod-start/..`). This works while the old pod is still terminating and ignores the gap tolerance. The signal is not used for projects shared with another cluster or namespace (`tag` modes), because `raw-image-id` is a single value overwritten by each of them. Syncing the same pod again does not split the interval twice.
+7. **Failing project updates:**
+   With `--dtrack-deployment-history` or `--dtrack-manage-project-active-status`, a failed update of the project (tags, `raw-image-id`) or of the interval property is returned as an error: the pod stays unannotated and is retried. Without these flags a failed project update is only logged, so API keys that may upload BOMs but not manage projects keep working.
 
 ---
  

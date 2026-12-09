@@ -118,6 +118,7 @@ type processSbomFake struct {
 	props       []dtrack.ProjectProperty
 	updateFails bool
 	propFails   bool
+	deactivated bool
 	updates     int
 	srv         *httptest.Server
 }
@@ -140,6 +141,23 @@ func newProcessSbomFake(t *testing.T, existing string, tags ...string) *processS
 			for _, n := range f.tags {
 				p.Tags = append(p.Tags, dtrack.Tag{Name: n})
 			}
+			_ = json.NewEncoder(w).Encode(p)
+		case r.URL.Path == "/api/v1/project/"+f.projectUUID.String() && r.Method == http.MethodGet:
+			p := dtrack.Project{UUID: f.projectUUID, Name: "library/app", Version: "1.0-SNAPSHOT", Active: !f.deactivated}
+			for _, n := range f.tags {
+				p.Tags = append(p.Tags, dtrack.Tag{Name: n})
+			}
+			_ = json.NewEncoder(w).Encode(p)
+		case r.URL.Path == "/api/v1/project/"+f.projectUUID.String() && r.Method == http.MethodPatch:
+			var p dtrack.Project
+			_ = json.NewDecoder(r.Body).Decode(&p)
+			if p.Tags != nil {
+				f.tags = f.tags[:0]
+				for _, tg := range p.Tags {
+					f.tags = append(f.tags, tg.Name)
+				}
+			}
+			f.deactivated = !p.Active
 			_ = json.NewEncoder(w).Encode(p)
 		case r.URL.Path == "/api/v1/project" && r.Method == http.MethodPost:
 			f.updates++
@@ -309,4 +327,129 @@ func TestProcessSbom_SyncFailure_KeepsOldRawImageIdForRetry(t *testing.T) {
 	assert.Equal(t, FormatStageIntervals([]StageInterval{{Start: start, End: &podStart}, {Start: podStart}}), f.property())
 	assert.Equal(t, "app@sha256:new", f.rawImageID())
 	assert.Contains(t, g.imageProjectMap, "app@sha256:new")
+}
+
+// Without deployment history and active-status management a failed project update only loses tags:
+// it is logged, the pod is annotated and no retry loop starts (API keys without project rights).
+func TestProcessSbom_ProjectUpdateFailureIsIgnoredWithoutHistoryAndActiveStatus(t *testing.T) {
+	f := newProcessSbomFake(t, "",
+		sbomOperator, kubernetesCluster+"=cluster-a", podNamespaceTagKey+"=payment", "raw-image-id=app@sha256:old")
+	f.updateFails = true
+	g := NewDependencyTrackTarget(f.srv.URL, "apikey", "", "", "", "", "cluster-a", "tag", "", "", "", true, false, "", false)
+	require.NoError(t, g.Initialize())
+	g.imageProjectMap = make(map[string]map[string]map[uuid.UUID]struct{})
+
+	require.NoError(t, f.processWith(t, g, "app@sha256:new", time.Now().UTC().Add(-time.Hour)))
+	assert.Equal(t, 1, f.updateCount())
+	assert.Equal(t, "app@sha256:old", f.rawImageID(), "the failed update is not persisted")
+}
+
+// With active-status management the failed update is returned as well.
+func TestProcessSbom_ProjectUpdateFailureIsReturnedWithActiveStatus(t *testing.T) {
+	f := newProcessSbomFake(t, "",
+		sbomOperator, kubernetesCluster+"=cluster-a", podNamespaceTagKey+"=payment", "raw-image-id=app@sha256:old")
+	f.updateFails = true
+	g := NewDependencyTrackTarget(f.srv.URL, "apikey", "", "", "", "", "cluster-a", "tag", "", "", "", true, true, "", false)
+	require.NoError(t, g.Initialize())
+	g.imageProjectMap = make(map[string]map[string]map[uuid.UUID]struct{})
+
+	require.Error(t, f.processWith(t, g, "app@sha256:new", time.Now().UTC().Add(-time.Hour)))
+}
+
+func (f *processSbomFake) oldImage(removedAt time.Time) *target.TargetImage {
+	return &target.TargetImage{RegistryImage: &liboci.RegistryImage{ImageID: "app@sha256:old", Image: "app:1.0-SNAPSHOT"}, Namespace: "payment", RemovedAt: removedAt}
+}
+
+// assertWellFormed fails for intervals that are unparsable, end before they start or have no length.
+func assertWellFormed(t *testing.T, raw string) []StageInterval {
+	t.Helper()
+	intervals, err := ParseStageIntervals(raw)
+	require.NoError(t, err, raw)
+	for i, iv := range intervals {
+		if iv.End != nil {
+			assert.True(t, iv.End.After(iv.Start), "interval %d has no length: %s", i, raw)
+		}
+		if i > 0 && intervals[i-1].End != nil {
+			assert.False(t, iv.Start.Before(*intervals[i-1].End), "interval %d starts before the previous one ended: %s", i, raw)
+		}
+	}
+	return intervals
+}
+
+// Rolling release, the new pod is scanned first: the split happens and the cleanup event of the
+// old pod arrives afterwards. The old digest is evicted from the cache by the scan, so the cleanup
+// finds no project and must not close the new interval (no zero-length [T2/T2]).
+func TestRollingRelease_NewPodScannedBeforeOldPodRemoved(t *testing.T) {
+	start := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Second)
+	podStart := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	f := newProcessSbomFake(t, FormatStageIntervals([]StageInterval{{Start: start}}),
+		sbomOperator, kubernetesCluster+"=cluster-a", podNamespaceTagKey+"=payment", "raw-image-id=app@sha256:old")
+	g := f.newTarget(t)
+	g.putProjectInCache("payment", "app@sha256:old", f.projectUUID)
+
+	require.NoError(t, f.processWith(t, g, "app@sha256:new", podStart))
+	want := FormatStageIntervals([]StageInterval{{Start: start, End: &podStart}, {Start: podStart}})
+	require.Equal(t, want, f.property())
+	assert.NotContains(t, g.imageProjectMap, "app@sha256:old")
+
+	require.NoError(t, g.Deactivate(context.Background(), []*target.TargetImage{f.oldImage(podStart.Add(20 * time.Second))}))
+	assert.Equal(t, want, f.property())
+	assertWellFormed(t, f.property())
+}
+
+// Same order, but the cache still holds the old digest (e.g. evicted later): the raw-image-id guard
+// in removeOrDeactivate sees the newer digest and leaves interval and tags alone.
+func TestRollingRelease_StaleCacheEntryDoesNotCloseNewInterval(t *testing.T) {
+	start := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Second)
+	podStart := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	f := newProcessSbomFake(t, FormatStageIntervals([]StageInterval{{Start: start}}),
+		sbomOperator, kubernetesCluster+"=cluster-a", podNamespaceTagKey+"=payment", "raw-image-id=app@sha256:old")
+	g := f.newTarget(t)
+
+	require.NoError(t, f.processWith(t, g, "app@sha256:new", podStart))
+	want := f.property()
+	g.putProjectInCache("payment", "app@sha256:old", f.projectUUID)
+
+	require.NoError(t, g.Deactivate(context.Background(), []*target.TargetImage{f.oldImage(podStart.Add(20 * time.Second))}))
+	assert.Equal(t, want, f.property())
+	assert.Equal(t, "app@sha256:new", f.rawImageID())
+}
+
+// Rolling release, the old pod is removed first: the interval is closed at its stop time and the
+// new pod then starts a new one, also within the gap tolerance (new image).
+func TestRollingRelease_OldPodRemovedBeforeNewPodScanned(t *testing.T) {
+	start := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Second)
+	stopped := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	podStart := stopped.Add(30 * time.Second) // within the gap tolerance
+	f := newProcessSbomFake(t, FormatStageIntervals([]StageInterval{{Start: start}}),
+		sbomOperator, kubernetesCluster+"=cluster-a", podNamespaceTagKey+"=payment", "raw-image-id=app@sha256:old")
+	g := f.newTarget(t)
+	g.putProjectInCache("payment", "app@sha256:old", f.projectUUID)
+
+	require.NoError(t, g.Deactivate(context.Background(), []*target.TargetImage{f.oldImage(stopped)}))
+	require.Equal(t, FormatStageIntervals([]StageInterval{{Start: start, End: &stopped}}), f.property())
+
+	require.NoError(t, f.processWith(t, g, "app@sha256:new", podStart))
+	want := FormatStageIntervals([]StageInterval{{Start: start, End: &stopped}, {Start: podStart}})
+	assert.Equal(t, want, f.property())
+	assertWellFormed(t, f.property())
+}
+
+// The old pod terminates after the new pod was created and is removed first: its stop time lies
+// behind the start of the new pod. The result must stay well-formed (no overlap, no zero length).
+func TestRollingRelease_OldPodStopsAfterNewPodStart(t *testing.T) {
+	start := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Second)
+	podStart := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	stopped := podStart.Add(20 * time.Second)
+	f := newProcessSbomFake(t, FormatStageIntervals([]StageInterval{{Start: start}}),
+		sbomOperator, kubernetesCluster+"=cluster-a", podNamespaceTagKey+"=payment", "raw-image-id=app@sha256:old")
+	g := f.newTarget(t)
+	g.putProjectInCache("payment", "app@sha256:old", f.projectUUID)
+
+	require.NoError(t, g.Deactivate(context.Background(), []*target.TargetImage{f.oldImage(stopped)}))
+	require.NoError(t, f.processWith(t, g, "app@sha256:new", podStart))
+
+	intervals := assertWellFormed(t, f.property())
+	require.Len(t, intervals, 2)
+	assert.True(t, intervals[1].End == nil, "the new interval is open")
 }
