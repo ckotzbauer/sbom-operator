@@ -39,7 +39,7 @@ func TestOpenStageInterval(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := OpenStageInterval(tc.existingRaw, tc.candidateStart)
+			got := OpenStageInterval(tc.existingRaw, OpenIntervalInput{ReleaseStart: tc.candidateStart, PodStart: tc.candidateStart, Now: tc.candidateStart})
 			if got != tc.expected {
 				t.Errorf("OpenStageInterval() = %v, want %v", got, tc.expected)
 			}

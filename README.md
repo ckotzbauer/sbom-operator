@@ -311,8 +311,9 @@ not present in the cluster anymore are removed from the configured targets (exce
 | `dtrack-kubernetes-cluster-id-mode`| `false`| `"tag"` | Mode for using the kubernetes-cluster-id. Options: `"tag"` (adds cluster ID as a project tag) or `"prefix"` (prefixes the project name with the cluster ID). `"tag-namespace"` (Adds cluster ID and namespace as project tag, like `<kubernetes-cluster-id>/<cluster-namespace>`. Needed for a multi-namespace, multi-cluster setup, where the namespace in different clusters are same) |
 | `dtrack-parent-project-annotation-key` | `false` | `""` | Kubernetes pod annotation key to set parent project automatically, e.g. "my.pod.annotation" |
 | `dtrack-project-name-annotation-key` | `false` | `""` | Kubernetes pod annotation key to set custom dtrack project name automatically, e.g. "my.pod.annotation" |
-| `dtrack-manage-project-active-status` | `true` when enabled without parent config | `false` | Manage project active/isLatest status based on running pods. Orphans are deactivated instead of deleted. Requires a parent project. |
+| `dtrack-manage-project-active-status` | `true` when enabled without parent config | `false` | Manage project active/isLatest status based on running pods. Orphans are deactivated instead of deleted (takes precedence over `delete-orphan-images`, a startup warning is logged if both are set). Requires a parent project. |
 | `kubernetes-cluster-id` | `false` | `"default"` | Kubernetes Cluster ID (to be used in Dependency-Track or Job-Images) |
+| `dtrack-deployment-gap-tolerance` | `false` | `"2m"` | Maximum gap between the end of a closed deployment interval and the start of a new pod for the project to *continue* that interval instead of recording a redeployment (pod restarts, Recreate rollouts, node drains). `0s` disables merging. A different image for the same project version always starts a new interval, regardless of this value. Only relevant with `dtrack-deployment-history`. |
 | `dtrack-deployment-history` | `false` | `false` | Track deployment timestamps as ISO-8601-1:2019 intervals in Dependency-Track project properties and retain a persistent `deployed-stage=<stage>` tag on projects to record which stages were active at any point in time (useful for quick API v2 retrieval). |
 
 Each image in the cluster is created as project with the full-image name (registry and image-path without tag) and the image-tag as project-version.
@@ -485,7 +486,7 @@ When `--dtrack-manage-project-active-status` is enabled, the operator manages pr
 
 - **Running version**: set `Active=true, IsLatest=true`
 - **Sibling versions** under the same parent (matched by project name): set `Active=false, IsLatest=false` if running in no cluster anymore
-- **Orphaned projects** (no longer running in any cluster): deactivated instead of deleted, preserving version history. The global `--delete-orphan-images` flag is bypassed for dtrack when this is active.
+- **Orphaned projects** (no longer running in any cluster): deactivated instead of deleted, preserving version history. The global `--delete-orphan-images` flag is bypassed for dtrack when this is active; if both flags are set, the operator logs a warning at startup.
 - **Rollback**: when a pod rolls back to a previously deployed image with a matching digest, the inactive project is reactivated without re-uploading the BOM.
 
 A parent project is required — either `--dtrack-parent-project-annotation-key` or `--dtrack-default-parent-project`. In multi-cluster tag mode, the current cluster's tag is removed first and the project is only deactivated if no other clusters are still using it.
@@ -538,7 +539,17 @@ KPI calculations like Mean Time to Remediation (MTTR) or SLA compliance can be d
 1. **Active Deployments (`start/..`) & Persistent Stage Tag:**
    When an SBOM is processed for an active image in a Kubernetes cluster (or namespace), the operator attaches a persistent `deployed-stage=<stage>` tag and ensures a deployment property exists. If a deployment is newly seen (or re-deployed after a previous interval was closed), an open-ended ISO-8601 time interval (e.g., `2026-10-30T18:00:00Z/..`) is created or appended.
 2. **Orphan Cleanup & Deactivation (`start/end`):**
-   When pods or namespaces scale down and an image is no longer running in a specific cluster or namespace, the operator removes the active `kubernetes-cluster=<stage>` / `namespace=<ns>` tags, retains the `deployed-stage=<stage>` history tag, and automatically closes the active deployment interval for that stage by appending the current timestamp (e.g., `2026-10-30T18:00:00Z/2026-10-30T18:02:45Z`).
+   When pods or namespaces scale down and an image is no longer running in a specific cluster or namespace, the operator removes the active `kubernetes-cluster=<stage>` / `namespace=<ns>` tags, retains the `deployed-stage=<stage>` history tag, and automatically closes the active deployment interval for that stage (e.g., `2026-10-30T18:00:00Z/2026-10-30T18:02:45Z`). The end of the interval is the time the pod actually stopped (latest `finishedAt` of its containers, or the pod's `deletionTimestamp`); when a new version replaces an old one, the old version ends when the new pod was created. If that time is unknown (e.g. an orphan found only during reconciliation after the pod is gone), the time the removal was detected is used.
+3. **Reconciliation, retries and second namespaces never change an open interval:**
+   If the last interval is open, it is left untouched. Its start is only moved back to an older ReplicaSet creation time when it is the very first interval (e.g. the same image seen in a second namespace); once earlier intervals exist, the start is never rewritten.
+4. **Rollbacks:**
+   A rollback reuses an old ReplicaSet, so the start of the new interval is the creation time of the new **pod** (not the ReplicaSet) and never earlier than the end of the previous interval.
+5. **Short interruptions are not redeployments:**
+   If a new pod starts within `--dtrack-deployment-gap-tolerance` (default `2m`) after the interval was closed (pod restart, `Recreate` strategy, node drain), the closed interval is re-opened instead of appending a new one. Longer gaps are recorded as a real redeployment. The default applies to everyone using `--dtrack-deployment-history`: after an upgrade a restart within two minutes extends the previous interval instead of adding a new one. Set `--dtrack-deployment-gap-tolerance=0s` to keep recording every restart as a deployment.
+6. **Rolling releases of the same version:**
+   If a project already exists (same name and version) but the pod runs a different image (`raw-image-id` tag differs, e.g. a new build of a `-SNAPSHOT` or `latest` version), this is a new release: the open interval ends when the new pod was created and a new one starts there (`start/new-pod-start,new-pod-start/..`). This works while the old pod is still terminating and ignores the gap tolerance. The signal is not used for projects shared with another cluster or namespace (`tag` modes), because `raw-image-id` is a single value overwritten by each of them. Syncing the same pod again does not split the interval twice.
+7. **Failing project updates:**
+   With `--dtrack-deployment-history` or `--dtrack-manage-project-active-status`, a failed update of the project (tags, `raw-image-id`) or of the interval property is returned as an error: the pod stays unannotated and is retried. Without these flags a failed project update is only logged, so API keys that may upload BOMs but not manage projects keep working.
 
 ---
  

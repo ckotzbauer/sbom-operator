@@ -37,7 +37,7 @@ func TestParseStageIntervals_EdgeCasesAndErrors(t *testing.T) {
 
 	// Older candidateStart adjusts existing open interval start
 	earlier := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
-	updated := OpenStageInterval("2026-10-01T10:00:00Z/..", earlier)
+	updated := OpenStageInterval("2026-10-01T10:00:00Z/..", OpenIntervalInput{ReleaseStart: earlier, PodStart: earlier, Now: earlier})
 	assert.Equal(t, "2026-09-01T00:00:00Z/..", updated)
 
 	// CloseStageInterval with deactivatedAt before start clamps to start
@@ -111,13 +111,13 @@ func TestSyncAndCloseStageIntervalProperty_Lifecycle(t *testing.T) {
 	tRelease := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
 
 	// 1. Initial sync creates property with open interval
-	g.syncStageIntervalProperty(context.Background(), client, proj, "cluster-a", false, tRelease, tRelease)
+	require.NoError(t, g.syncStageIntervalProperty(context.Background(), client, proj, "cluster-a", tRelease, tRelease, false))
 	assert.Equal(t, 1, createCalls)
 	require.Len(t, currentProps, 1)
 	assert.Equal(t, "2026-10-01T10:00:00Z/..", currentProps[0].Value)
 
 	// 2. Second sync with identical timestamp is a no-op (no extra update call)
-	g.syncStageIntervalProperty(context.Background(), client, proj, "cluster-a", true, tRelease, tRelease)
+	require.NoError(t, g.syncStageIntervalProperty(context.Background(), client, proj, "cluster-a", tRelease, tRelease, false))
 	assert.Equal(t, 0, updateCalls)
 
 	// 3. Deactivating project patches tags/active state, retains deployed-stage tag, and closes interval

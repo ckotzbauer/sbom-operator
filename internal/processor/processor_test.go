@@ -1434,3 +1434,18 @@ func TestEnsureTargetFormat_ConvertsSpdxBeforePassingToTarget(t *testing.T) {
 	_, err = p.ensureTargetFormat(dtrackTarget, invalidAtt)
 	assert.Error(t, err)
 }
+
+func TestWarnOrphanFlagConflict(t *testing.T) {
+	hook := logtest.NewGlobal()
+	defer hook.Reset()
+
+	assert.False(t, warnOrphanFlagConflict(true, false))
+	assert.False(t, warnOrphanFlagConflict(false, true))
+	assert.False(t, warnOrphanFlagConflict(false, false))
+	assert.Empty(t, hook.AllEntries())
+
+	assert.True(t, warnOrphanFlagConflict(true, true))
+	require.Len(t, hook.AllEntries(), 1)
+	assert.Equal(t, logrus.WarnLevel, hook.LastEntry().Level)
+	assert.Contains(t, hook.LastEntry().Message, "deactivated and NOT deleted")
+}

@@ -48,6 +48,7 @@ type DependencyTrackTarget struct {
 	templateProjectName        string
 	parsedProjectTemplate      *template.Template
 	deploymentHistoryEnabled   bool
+	deploymentGapTolerance     time.Duration
 	wifTokenFile               string
 	wifProvider                string
 	wifServiceAccount          string
@@ -92,7 +93,16 @@ func NewDependencyTrackTarget(baseUrl, apiKey, podLabelTagMatcher, caCertFile, c
 		manageProjectActiveStatus:  manageProjectActiveStatus,
 		templateProjectName:        templateProjectName,
 		deploymentHistoryEnabled:   deploymentHistoryEnabled,
+		deploymentGapTolerance:     DefaultDeploymentGapTolerance,
 	}
+}
+
+// WithDeploymentGapTolerance sets how long after the end of a closed deployment interval a
+// new pod of the same project may start and still be treated as the same deployment (pod
+// restart, Recreate strategy, node drain) instead of as a redeployment. 0 disables merging.
+func (g *DependencyTrackTarget) WithDeploymentGapTolerance(d time.Duration) *DependencyTrackTarget {
+	g.deploymentGapTolerance = d
+	return g
 }
 
 // WithWorkloadIdentity configures workload identity federation: instead of an API key,
@@ -496,7 +506,23 @@ func (g *DependencyTrackTarget) ProcessSbom(ctx context.Context, tctx *target.Ta
 	if parentUuid != nil {
 		project.ParentRef = &dtrack.ParentRef{UUID: *parentUuid}
 	}
-	alreadyOnCluster := false
+
+	// Ensure the raw-image-id tag reflects the current container digest. Previously
+	// `containsTag(project.Tags, rawImageId)` was a prefix match, so any
+	// `raw-image-id=...` tag prevented the new one from being added. When the same
+	// (projectName, version) pair was backed by different digests (mutable `:latest`,
+	// re-pushed tag, multiple pods), DT kept the first digest forever. During cleanup
+	// this caused `LoadImages()` to emit a stale digest and `Remove()` to operate on
+	// the still-live project, deleting it.
+	// This only changes the tags in memory, they are persisted by Project.Update below (after the
+	// interval sync). A different image on an existing project (same name and version) is a new
+	// release of a mutable version (rolling release). That is not decidable for projects shared
+	// with another cluster or namespace: raw-image-id is a single value each of them overwrites.
+	var rawImageIdChanged bool
+	project.Tags, rawImageIdChanged = rotateRawImageIdTag(project.Tags, tctx.Image.ImageID)
+	imageChanged := rawImageIdChanged &&
+		!g.isSharedWithOtherScope(&project, &target.TargetImage{RegistryImage: tctx.Image, Namespace: tctx.Pod.PodNamespace})
+
 	clusterId := g.k8sClusterId
 	if g.isNamespaceMode() {
 		clusterId += "/" + tctx.Pod.PodNamespace
@@ -507,12 +533,19 @@ func (g *DependencyTrackTarget) ProcessSbom(ctx context.Context, tctx *target.Ta
 			project.Tags = append(project.Tags, dtrack.Tag{Name: podNamespaceTag})
 		}
 	}
+
+	// The interval is synced before the project is updated: Project.Update persists the new
+	// raw-image-id, which is what tells a new release apart. If the sync fails, the old id stays on
+	// the project and the retry detects the change again; a repeated sync of the same pod does not
+	// change the intervals.
+	if syncErr := g.syncStageIntervalProperty(ctx, client, project, clusterId, tctx.DeploymentTime, tctx.PodCreationTime, imageChanged); syncErr != nil {
+		return syncErr
+	}
+
 	kubernetesClusterTag := kubernetesCluster + "=" + clusterId
 	if g.isTagMode() {
 		if !containsTag(project.Tags, kubernetesClusterTag) {
 			project.Tags = append(project.Tags, dtrack.Tag{Name: kubernetesClusterTag})
-		} else {
-			alreadyOnCluster = true
 		}
 	} else {
 		if containsTag(project.Tags, kubernetesClusterTag) {
@@ -530,14 +563,6 @@ func (g *DependencyTrackTarget) ProcessSbom(ctx context.Context, tctx *target.Ta
 		}
 	}
 
-	// Ensure the raw-image-id tag reflects the current container digest. Previously
-	// `containsTag(project.Tags, rawImageId)` was a prefix match, so any
-	// `raw-image-id=...` tag prevented the new one from being added. When the same
-	// (projectName, version) pair was backed by different digests (mutable `:latest`,
-	// re-pushed tag, multiple pods), DT kept the first digest forever. During cleanup
-	// this caused `LoadImages()` to emit a stale digest and `Remove()` to operate on
-	// the still-live project, deleting it.
-	project.Tags = rotateRawImageIdTag(project.Tags, tctx.Image.ImageID)
 	if tctx.Attestation.Scope != "" && tctx.Attestation.Scope != oci.ScopeAll {
 		scopeTag := sbomScopeTagKey + "=" + tctx.Attestation.Scope
 		if !containsTag(project.Tags, scopeTag) {
@@ -565,18 +590,24 @@ func (g *DependencyTrackTarget) ProcessSbom(ctx context.Context, tctx *target.Ta
 		project.IsLatest = dtrack.OptionalBoolOf(true)
 	}
 
-	_, err = client.Project.Update(ctx, project)
-	if err != nil {
-		logrus.WithError(err).Errorf("Could not update project")
+	// With deployment history or active-status management the update is essential: a stale
+	// raw-image-id breaks rolling-release detection and lets a later cleanup treat the running image
+	// as an orphan. There a failed update is returned, so the pod stays unannotated and is retried
+	// (safe: the upload is idempotent and so is the interval sync, see above).
+	// Without them only tags are lost. An API key that may upload BOMs but not manage projects must
+	// keep working, so the failure is only logged and the pod is annotated, as before.
+	if _, err = client.Project.Update(ctx, project); err != nil {
+		logrus.WithError(err).Errorf("Could not update project '%s:%s'", project.Name, project.Version)
+		if g.deploymentHistoryEnabled || g.manageProjectActiveStatus {
+			return err
+		}
 	}
 
 	if g.manageProjectActiveStatus {
-		g.deactivateSiblingVersions(ctx, client, &project, tctx.Image, tctx.Pod)
+		g.deactivateSiblingVersions(ctx, client, &project, tctx.Image, tctx.Pod, tctx.PodCreationTime)
 	}
 
-	g.syncStageIntervalProperty(ctx, client, project, clusterId, alreadyOnCluster, tctx.DeploymentTime, tctx.PodCreationTime)
-	err = g.addProjectToCache(ctx, tctx.Pod.PodNamespace, tctx.Image.ImageID, project)
-	return err
+	return g.addProjectToCache(ctx, tctx.Pod.PodNamespace, tctx.Image.ImageID, project)
 }
 
 // addProjectToCache ensures g.imageProjectMap is initialized, evicts any stale
@@ -1059,8 +1090,9 @@ func (g *DependencyTrackTarget) ShouldDeactivateOrphans() bool {
 
 // deactivateSiblingVersions sets all other versions of the same project name
 // under the same parent as inactive (and not latest), so that only the currently
-// running version stays active.
-func (g *DependencyTrackTarget) deactivateSiblingVersions(ctx context.Context, client *dtrack.Client, project *dtrack.Project, img *libk8s.RegistryImage, pod *kubernetes.PodInfo) {
+// running version stays active. replacedAt is when the new version started running (creation time
+// of its pod); it ends the deployment interval of the replaced versions. Zero means unknown.
+func (g *DependencyTrackTarget) deactivateSiblingVersions(ctx context.Context, client *dtrack.Client, project *dtrack.Project, img *libk8s.RegistryImage, pod *kubernetes.PodInfo, replacedAt time.Time) {
 	if project.ParentRef == nil {
 		return
 	}
@@ -1084,7 +1116,7 @@ func (g *DependencyTrackTarget) deactivateSiblingVersions(ctx context.Context, c
 		if !sibling.Active {
 			continue
 		}
-		_ = g.handleProjectDeactivation(ctx, client, &sibling, &target.TargetImage{RegistryImage: img, Namespace: pod.PodNamespace}, false)
+		_ = g.handleProjectDeactivation(ctx, client, &sibling, &target.TargetImage{RegistryImage: img, Namespace: pod.PodNamespace, RemovedAt: replacedAt}, false)
 	}
 }
 
@@ -1142,15 +1174,23 @@ func getRawImageId(tags []dtrack.Tag) string {
 // and appends a single `raw-image-id=<digest>` tag with the current digest. Used
 // to keep the project's recorded digest in sync with the container that the
 // operator just processed. See ProcessSbom for the rationale.
-func rotateRawImageIdTag(tags []dtrack.Tag, currentImageID string) []dtrack.Tag {
+// changed reports whether the project was recorded with a different image before
+// (the first existing raw-image-id tag differs); a project without such a tag is not "changed".
+func rotateRawImageIdTag(tags []dtrack.Tag, currentImageID string) (rotated []dtrack.Tag, changed bool) {
 	prefix := rawImageId + "="
-	out := make([]dtrack.Tag, 0, len(tags)+1)
+	rotated = make([]dtrack.Tag, 0, len(tags)+1)
+	previous := ""
 	for _, tag := range tags {
-		if !strings.HasPrefix(tag.Name, prefix) {
-			out = append(out, tag)
+		if strings.HasPrefix(tag.Name, prefix) {
+			if previous == "" {
+				previous = strings.TrimPrefix(tag.Name, prefix)
+			}
+			continue
 		}
+		rotated = append(rotated, tag)
 	}
-	return append(out, dtrack.Tag{Name: prefix + currentImageID})
+	changed = previous != "" && previous != currentImageID
+	return append(rotated, dtrack.Tag{Name: prefix + currentImageID}), changed
 }
 
 func (g *DependencyTrackTarget) getRepoWithVersion(ctx *target.TargetContext, useShortName bool, k8sClusterId string) (string, string) {
@@ -1243,7 +1283,18 @@ func (g *DependencyTrackTarget) handleProjectDeactivation(ctx context.Context, c
 		return nil
 	}
 
-	// 3. Persist tag and/or active status changes via a single minimal PATCH call.
+	// 3. Close the stage deployment interval when this cluster/stage stops running the project,
+	// even if other clusters still use the project (stillInUse == true). This happens before the
+	// PATCH: if closing fails, the project stays active and tagged, so LoadImages reports it again
+	// and the next cleanup retries. The other way round, an inactive project would be skipped by
+	// LoadImages and its interval would stay open forever.
+	if g.deploymentHistoryEnabled && (tagsModified || !stillInUse) && !sameProjectInOtherNs {
+		if err := g.closeStageInterval(ctx, expectedClusterId, client, project, img.RemovedAt); err != nil {
+			return err
+		}
+	}
+
+	// 4. Persist tag and/or active status changes via a single minimal PATCH call.
 	// Already-inactive projects without tag changes are skipped; already-inactive projects
 	// with stale tags have their tags cleaned up while remaining inactive.
 	shouldDeactivate := project.Active && !stillInUse
@@ -1261,14 +1312,6 @@ func (g *DependencyTrackTarget) handleProjectDeactivation(ctx context.Context, c
 		}
 		if _, err := client.Project.Patch(ctx, project.UUID, patchReq); err != nil {
 			logrus.WithError(err).Warnf("Project '%s:%s' could not be patched", project.Name, project.Version)
-			return err
-		}
-	}
-
-	// 4. Close stage deployment interval when this cluster/stage stops running the project,
-	// even if other clusters still use the project (stillInUse == true).
-	if g.deploymentHistoryEnabled && (tagsModified || !stillInUse) && !sameProjectInOtherNs {
-		if err := g.closeStageInterval(ctx, expectedClusterId, client, project); err != nil {
 			return err
 		}
 	}
@@ -1328,7 +1371,9 @@ func (g *DependencyTrackTarget) isStillUsedInOtherNamespace(project *dtrack.Proj
 }
 
 // closeStageInterval closes the active ISO-8601 deployment timestamp interval for the current cluster.
-func (g *DependencyTrackTarget) closeStageInterval(ctx context.Context, clusterId string, client *dtrack.Client, project *dtrack.Project) error {
+// stoppedAt is when the project stopped running, if known; otherwise (or if it lies in the future)
+// the current time is used.
+func (g *DependencyTrackTarget) closeStageInterval(ctx context.Context, clusterId string, client *dtrack.Client, project *dtrack.Project, stoppedAt time.Time) error {
 	if !g.deploymentHistoryEnabled {
 		return nil
 	}
@@ -1340,7 +1385,11 @@ func (g *DependencyTrackTarget) closeStageInterval(ctx context.Context, clusterI
 	}
 
 	if existingVal, ok := findProperty(props.Items, clusterId); ok {
-		closedVal := CloseStageInterval(existingVal, time.Now().UTC())
+		now := time.Now().UTC()
+		if stoppedAt.IsZero() || stoppedAt.After(now) {
+			stoppedAt = now
+		}
+		closedVal := CloseStageInterval(existingVal, stoppedAt)
 		if err := g.upsertProjectProperty(
 			ctx,
 			client,
@@ -1402,40 +1451,30 @@ func findProperty(props []dtrack.ProjectProperty, propName string) (string, bool
 }
 
 // syncStageIntervalProperty opens or updates the ISO-8601 deployment interval for the given stage.
+// The decision (initial deployment, already active, rollback, restart within the gap tolerance)
+// is made by OpenStageInterval purely from the stored intervals, so repeated calls from
+// reconciliation, retries or a second namespace never change an already open interval.
 func (g *DependencyTrackTarget) syncStageIntervalProperty(
 	ctx context.Context,
 	client *dtrack.Client,
 	project dtrack.Project,
 	clusterId string,
-	wasAlreadyActiveInCluster bool,
 	releaseTimestamp time.Time,
 	podTimestamp time.Time,
-) {
+	imageChanged bool,
+) error {
 	if !g.deploymentHistoryEnabled {
-		return
+		return nil
 	}
 
 	props, err := client.ProjectProperty.GetAll(ctx, project.UUID, dtrack.PageOptions{})
 	if err != nil {
 		logrus.WithError(err).Warnf("Failed to fetch properties for project '%s:%s'", project.Name, project.Version)
-		return
+		return err
 	}
 
-	existingVal, hasExistingInterval := findProperty(props.Items, clusterId)
-
-	// Determine the appropriate timestamp:
-	// - Initial deployment in this stage (!hasExistingInterval): use ReleaseTimestamp (ReplicaSet creation time).
-	// - Rollback in this stage (hasExistingInterval && !wasAlreadyActiveInCluster): use PodTimestamp (rollback pod creation time).
-	// - Already active in this stage: pass ReleaseTimestamp so OpenStageInterval can adjust if an older ReplicaSet was found.
-	startTime := releaseTimestamp
-	if hasExistingInterval && !wasAlreadyActiveInCluster && !podTimestamp.IsZero() {
-		startTime = podTimestamp
-	}
-	if startTime.IsZero() {
-		startTime = time.Now().UTC()
-	}
-
-	newVal := OpenStageInterval(existingVal, startTime)
+	existingVal, _ := findProperty(props.Items, clusterId)
+	newVal := OpenStageInterval(existingVal, OpenIntervalInput{ReleaseStart: releaseTimestamp, PodStart: podTimestamp, Now: time.Now().UTC(), GapTolerance: g.deploymentGapTolerance, ImageChanged: imageChanged})
 
 	if err := g.upsertProjectProperty(
 		ctx,
@@ -1447,7 +1486,9 @@ func (g *DependencyTrackTarget) syncStageIntervalProperty(
 		"ISO-8601 deployment intervals in stage "+clusterId,
 	); err != nil {
 		logrus.WithError(err).Warnf("Could not sync deployment interval for project '%s:%s'", project.Name, project.Version)
+		return err
 	}
+	return nil
 }
 
 // SupportedMediaTypes returns the SBOM media types accepted by Dependency-Track.

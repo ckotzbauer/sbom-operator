@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	dtrack "github.com/DependencyTrack/client-go"
 	libk8s_real "github.com/ckotzbauer/libk8soci/pkg/kubernetes"
@@ -722,7 +723,7 @@ func TestRawImageIdTagIsRotated(t *testing.T) {
 		project := dtrack.Project{Tags: []dtrack.Tag{{Name: sbomOperator}}}
 		ctx := &target.TargetContext{Image: &liboci.RegistryImage{ImageID: "alpine@sha256:aaa"}}
 
-		project.Tags = rotateRawImageIdTag(project.Tags, ctx.Image.ImageID)
+		project.Tags, _ = rotateRawImageIdTag(project.Tags, ctx.Image.ImageID)
 
 		assert.Len(t, project.Tags, 2)
 		assert.Equal(t, sbomOperator, project.Tags[0].Name)
@@ -736,7 +737,7 @@ func TestRawImageIdTagIsRotated(t *testing.T) {
 			{Name: "kubernetes-cluster=my-cluster"},
 		}}
 
-		project.Tags = rotateRawImageIdTag(project.Tags, "alpine@sha256:bbb")
+		project.Tags, _ = rotateRawImageIdTag(project.Tags, "alpine@sha256:bbb")
 
 		assert.Len(t, project.Tags, 3)
 		// raw-image-id replaced, other tags kept
@@ -758,7 +759,7 @@ func TestRawImageIdTagIsRotated(t *testing.T) {
 			{Name: sbomOperator},
 		}}
 
-		project.Tags = rotateRawImageIdTag(project.Tags, "alpine@sha256:ccc")
+		project.Tags, _ = rotateRawImageIdTag(project.Tags, "alpine@sha256:ccc")
 
 		var rawTags []string
 		for _, tag := range project.Tags {
@@ -1264,7 +1265,7 @@ func TestDeactivateSiblingVersions_TagMode_MultiCluster(t *testing.T) {
 		ParentRef: parent,
 	}
 
-	target.deactivateSiblingVersions(context.Background(), client, &currentProject, &liboci.RegistryImage{}, &libk8s_real.PodInfo{})
+	target.deactivateSiblingVersions(context.Background(), client, &currentProject, &liboci.RegistryImage{}, &libk8s_real.PodInfo{}, time.Time{})
 
 	// Scenario 2 (siblingSharedClusterUUID): Tag-Update via PATCH, stays active: true
 	require.Len(t, updatedProjects, 1)
@@ -1867,6 +1868,7 @@ func TestDeactivateSiblingVersions_DeactivatesSiblingWithOwnRawImageID(t *testin
 		&currentProject,
 		&liboci.RegistryImage{ImageID: newDigest},
 		&libk8s_real.PodInfo{PodNamespace: "app"},
+		time.Time{},
 	)
 
 	assert.Equal(t, []string{siblingUUID.String()}, deactivated, "sibling carrying its own raw-image-id tag must still be deactivated")
@@ -2045,4 +2047,23 @@ func TestDeactivate_TagMode_SingleScope_StillSkipsStaleDigest(t *testing.T) {
 		{RegistryImage: &liboci.RegistryImage{ImageID: oldDigest}, Namespace: "app"},
 	}))
 	assert.False(t, writeCalled, "project of a single scope already moved to a newer digest must not be touched")
+}
+
+func TestRotateRawImageIdTag_ReportsChangedImage(t *testing.T) {
+	tag := func(n string) dtrack.Tag { return dtrack.Tag{Name: n} }
+
+	_, changed := rotateRawImageIdTag([]dtrack.Tag{tag(sbomOperator)}, "app@sha256:a")
+	assert.False(t, changed, "a project without raw-image-id tag is not changed")
+
+	_, changed = rotateRawImageIdTag([]dtrack.Tag{tag("raw-image-id=app@sha256:a")}, "app@sha256:a")
+	assert.False(t, changed, "same image")
+
+	tags, changed := rotateRawImageIdTag([]dtrack.Tag{tag("raw-image-id=app@sha256:a"), tag(sbomOperator)}, "app@sha256:b")
+	assert.True(t, changed, "different image")
+	assert.Equal(t, []dtrack.Tag{tag(sbomOperator), tag("raw-image-id=app@sha256:b")}, tags)
+
+	// several stale tags: the first one is the recorded image, all are dropped
+	tags, changed = rotateRawImageIdTag([]dtrack.Tag{tag("raw-image-id=app@sha256:a"), tag("raw-image-id=app@sha256:b")}, "app@sha256:b")
+	assert.True(t, changed)
+	assert.Equal(t, []dtrack.Tag{tag("raw-image-id=app@sha256:b")}, tags)
 }

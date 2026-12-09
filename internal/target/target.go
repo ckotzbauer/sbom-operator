@@ -39,6 +39,9 @@ type Target interface {
 type TargetImage struct {
 	*oci.RegistryImage
 	Namespace string
+	// RemovedAt is the time the image stopped running, if known (e.g. from the container's
+	// termination state). Zero means unknown; targets then use the time the removal was detected.
+	RemovedAt time.Time
 }
 
 // DriftDetectionTarget is an optional extension of Target for backends whose LoadImages
