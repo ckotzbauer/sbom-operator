@@ -114,7 +114,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.PersistentFlags().String(internal.ConfigKeyDependencyTrackWifServiceAccount, "", "Dependency-Track: service account to exchange the workload identity token for")
 	rootCmd.PersistentFlags().String(internal.ConfigKeyDependencyTrackWifJwtHeader, "", "Dependency-Track: also send the workload identity token in this request header on every request, e.g. for a proxy in front of Dependency-Track (requires --dtrack-wif-token-file)")
 	rootCmd.PersistentFlags().String(internal.ConfigKeyDependencyTrackLabelTagMatcher, "", "Dependency-Track Pod-Label-Tag matcher regex")
-	rootCmd.PersistentFlags().String(internal.ConfigKeyDefaultParentProject, "", "Dependency-Track: Dependency-Track: Default parent project UUID")
+	rootCmd.PersistentFlags().String(internal.ConfigKeyDefaultParentProject, "", "Dependency-Track: Default parent project, as UUID, name or name:version")
 	rootCmd.PersistentFlags().String(internal.ConfigKeyDependencyTrackDtrackKubernetesClusterIdMode, "tag", "Dependency-Track: Kubernetes Cluster ID mode (tag|tag-namespace|prefix)")
 	rootCmd.PersistentFlags().String(internal.ConfigKeyDependencyTrackDtrackParentProjectAnnotationKey, "", "Dependency-Track: kubernetes annotation-key for setting parent project")
 	rootCmd.PersistentFlags().String(internal.ConfigKeyDependencyTrackDtrackProjectNameAnnotationKey, "", "Dependency-Track: kubernetes annotation-key for setting custom project name")

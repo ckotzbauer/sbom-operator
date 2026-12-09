@@ -305,7 +305,7 @@ not present in the cluster anymore are removed from the configured targets (exce
 | `dtrack-ca-cert-file` | `false` | `""` | CA-Certificate filepath when using mTLS to connect to dtrack |
 | `dtrack-client-cert-file` | `true` when `dtrack-ca-cert-file` is provided | `""` | Client-Certificate filepath when using mTLS to connect to dtrack |
 | `dtrack-client-key-file` | `true` when `dtrack-ca-cert-file` is provided | `""` | Client-Key filepath when using mTLS to connect to dtrack |
-| `dtrack-default-parent-project` | `false` | `""` | The default parent project UUID that should be used. This is overwritten in case a parent project annotation is set and found |
+| `dtrack-default-parent-project` | `false` | `""` | The default parent project that should be used, as UUID, `name` or `name:version` (see [below](#default-parent-project)). This is overwritten in case a parent project annotation is set and found |
 | `dtrack-use-short-name` | `false` | `""` | Use short image name (without registry) for project names |
 | `dtrack-templated-project-name` | `false` | `""` | The (default) project name using a go template. |
 | `dtrack-kubernetes-cluster-id-mode`| `false`| `"tag"` | Mode for using the kubernetes-cluster-id. Options: `"tag"` (adds cluster ID as a project tag) or `"prefix"` (prefixes the project name with the cluster ID). `"tag-namespace"` (Adds cluster ID and namespace as project tag, like `<kubernetes-cluster-id>/<cluster-namespace>`. Needed for a multi-namespace, multi-cluster setup, where the namespace in different clusters are same) |
@@ -460,6 +460,14 @@ spec:
 *Result for `checkout-api`:* `shop-checkout-backend` (Version: `2.1.0`)
 *Result for `envoy-sidecar`:* `shop-checkout-default` (Version: `v1.29.0`)
 ---
+
+#### Default parent project
+
+`dtrack-default-parent-project` accepts a UUID, a project `name`, or `name:version`. 
+
+- The name is looked up in the whole hierarchy. For a project `my-cluster` below `clusters`, set `my-cluster` (not `clusters/my-cluster`).
+- If the project is missing, not accessible or ambiguous, nothing is uploaded and the image is retried later.
+- The name lookup needs the `VIEW_PORTFOLIO` permission, and access to the project if portfolio access control is enabled.
 
 #### Setting parent project at Dependency Track automatically:
 
@@ -723,4 +731,3 @@ Please refer to the [Contribution guildelines](https://github.com/ckotzbauer/.gi
 ## Code of conduct
 
 Please refer to the [Conduct guildelines](https://github.com/ckotzbauer/.github/blob/main/CODE_OF_CONDUCT.md).
-

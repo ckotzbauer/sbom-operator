@@ -469,13 +469,24 @@ func TestValidateConfig(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "Invalid UUID for parent project",
+			name: "Default parent project by name",
+			target: &DependencyTrackTarget{
+				baseUrl:                   "http://localhost:8080",
+				apiKey:                    "apikey",
+				defaultParentProject:      "my-cluster",
+				manageProjectActiveStatus: true,
+			},
+			wantErr: false,
+		},
+		{
+			name: "Default parent project with version but without name",
 			target: &DependencyTrackTarget{
 				baseUrl:              "http://localhost:8080",
 				apiKey:               "apikey",
-				defaultParentProject: "invalid-uuid",
+				defaultParentProject: ":1.0",
 			},
-			wantErr: true,
+			wantErr:     true,
+			errContains: []string{"dtrack-default-parent-project"},
 		},
 		{
 			name: "Missing client cert/key for mTLS",
