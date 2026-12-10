@@ -56,6 +56,7 @@ type Config struct {
 	Verbosity                        string   `env:"SBOM_VERBOSITY" flag:"verbosity"`
 	FetchOciAttestations             bool     `yaml:"fetchOciAttestations" env:"FETCH_OCI_ATTESTATIONS" flag:"fetch-oci-attestations"`
 	InsecureHttpRegistry             bool     `yaml:"insecureHttpRegistry" env:"INSECURE_HTTP_REGISTRY" flag:"insecure-http-registry"`
+	AnonymousRegistries              []string `yaml:"anonymousRegistries" env:"SBOM_ANONYMOUS_REGISTRIES" flag:"anonymous-registries"`
 	RetryInterval                    string   `yaml:"retryInterval" env:"SBOM_RETRY_INTERVAL" flag:"retry-interval"`
 	ReconcileInterval                string   `yaml:"reconcileInterval" env:"SBOM_RECONCILE_INTERVAL" flag:"reconcile-interval"`
 }
@@ -100,6 +101,7 @@ var (
 	ConfigKeyJobImage                                        = "job-image"
 	ConfigKeyFetchOciAttestations                            = "fetch-oci-attestations"
 	ConfigKeyInsecureHttpRegistry                            = "insecure-http-registry"
+	ConfigKeyAnonymousRegistries                             = "anonymous-registries"
 	ConfigKeyRetryInterval                                   = "retry-interval"
 	ConfigKeyReconcileInterval                               = "reconcile-interval"
 	/* #nosec */
