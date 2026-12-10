@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	liboci "github.com/ckotzbauer/libk8soci/pkg/oci"
+	"github.com/ckotzbauer/sbom-operator/internal"
 	"github.com/google/go-containerregistry/pkg/authn"
 	ggcrremote "github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/sirupsen/logrus"
@@ -58,6 +59,14 @@ func (c *tokenCache) put(registry, username, password string, expires time.Time)
 // ResolveCredentials get the necessary Registry-Credentials for an Image
 // via PullSecrets (libk8soci) or Cloud-Provider-Fallbacks (GCP / AWS ECR).
 func ResolveCredentials(img *liboci.RegistryImage, proxyRegistryMap map[string]string) []image.RegistryCredentials {
+	if host, ok := isAnonymousRegistry(img.ImageID, internal.OperatorConfig.AnonymousRegistries); ok {
+		logrus.Debugf("Registry %s configured as anonymous, ignoring pull-secret credentials", host)
+		// Force true anonymity: an explicit Anonymous authenticator suppresses
+		// any ambient keychain credentials (authn.DefaultKeychain would otherwise
+		// send creds from the operator's own docker config).
+		return []image.RegistryCredentials{{Authority: host, Authenticator: authn.Anonymous}}
+	}
+
 	credentials := liboci.ConvertSecrets(*img, proxyRegistryMap)
 	gcpHost, isGCP := gcpRegistryHost(img.ImageID)
 
@@ -164,6 +173,40 @@ func hasUsableCredentials(creds []image.RegistryCredentials) bool {
 
 func isECRRegistry(imageID string) bool {
 	return strings.Contains(imageID, ".dkr.ecr.") && strings.Contains(imageID, ".amazonaws.com")
+}
+
+// registryHost extracts the registry host name from an image ID, e.g.
+// "gitlab.example.com/group/app:1.0" -> "gitlab.example.com". Names whose first
+// path segment has no "." or ":" and isn't "localhost" refer to Docker Hub
+// (matching go-containerregistry reference semantics), so they resolve to
+// "docker.io".
+func registryHost(imageID string) string {
+	host := imageID
+	if i := strings.Index(host, "://"); i >= 0 {
+		host = host[i+3:]
+	}
+	if slash := strings.Index(host, "/"); slash >= 0 {
+		host = host[:slash]
+	}
+	if host != "localhost" && !strings.Contains(host, ".") && !strings.Contains(host, ":") {
+		host = "docker.io"
+	}
+	return strings.ToLower(host)
+}
+
+// isAnonymousRegistry reports whether the given image's registry host is listed
+// in anonymousRegistries, in which case scanning runs without any credentials
+// (no Authorization header sent to the registry's auth realm). Returns the
+// matched host when anonymous, otherwise ok=false.
+func isAnonymousRegistry(imageID string, anonymousRegistries []string) (string, bool) {
+	host := registryHost(imageID)
+	for _, a := range anonymousRegistries {
+		match := strings.TrimRight(a, "/")
+		if match != "" && strings.EqualFold(match, host) {
+			return host, true
+		}
+	}
+	return "", false
 }
 
 func getECRCredentials(ctx context.Context, imageID string) *image.RegistryCredentials {

@@ -138,6 +138,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.PersistentFlags().Bool(internal.ConfigKeyStripCpes, false, "Strip CPE attributes from all components in generated SBOMs. Disables Syft CPE generation and removes cataloger-sourced CPEs.")
 	rootCmd.PersistentFlags().Bool(internal.ConfigKeyFetchOciAttestations, false, "Fetch additional CycloneDX SBOMs from OCI attestations")
 	rootCmd.PersistentFlags().Bool(internal.ConfigKeyInsecureHttpRegistry, false, "Use HTTP instead of HTTPS for fetching data from registry (OCI)")
+	rootCmd.PersistentFlags().StringSlice(internal.ConfigKeyAnonymousRegistries, []string{}, "Registry hosts to scan anonymously, ignoring any pull-secret credentials for these hosts")
 	rootCmd.PersistentFlags().String(internal.ConfigKeyDtrackTemplatedProjectName, "", "The default project name in DTrack using go template. Please check documentation about available variables.")
 	rootCmd.PersistentFlags().Bool(internal.ConfigKeyDtrackDeploymentHistory, false, "Track deployment timestamps as ISO-8601 intervals in DTrack project properties as well as a persistent `kubernetes-cluster-id` tag in the project.")
 	rootCmd.PersistentFlags().String(internal.ConfigKeyDtrackDeploymentGapTolerance, "2m", "Dependency-Track: maximum gap between the end of a closed deployment interval and the start of a new pod for the project to continue that interval instead of recording a redeployment (e.g. on pod restarts or Recreate rollouts). 0s disables merging. Only used with --dtrack-deployment-history.")
