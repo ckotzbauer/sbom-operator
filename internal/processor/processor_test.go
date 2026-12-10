@@ -61,6 +61,29 @@ func TestIsNamespaceAllowed(t *testing.T) {
 	assert.False(t, p.isNamespaceAllowed("default"))
 }
 
+func TestIsNamespaceAllowedWithStaticNamespaces(t *testing.T) {
+	origConfig := internal.OperatorConfig
+	t.Cleanup(func() { internal.OperatorConfig = origConfig })
+
+	p := &Processor{allowedNamespaces: map[string]bool{"team-a": true}}
+	internal.OperatorConfig = &internal.Config{Namespaces: []string{"team-a"}}
+
+	assert.True(t, p.isNamespaceAllowed("team-a"))
+	assert.False(t, p.isNamespaceAllowed("team-b"))
+}
+
+func TestIsNamespaceAllowedIgnoresBlankStaticNamespaces(t *testing.T) {
+	origConfig := internal.OperatorConfig
+	t.Cleanup(func() { internal.OperatorConfig = origConfig })
+
+	// blank entries are no restriction, like an empty list: all namespaces are processed
+	p := &Processor{allowedNamespaces: map[string]bool{}}
+	internal.OperatorConfig = &internal.Config{Namespaces: []string{"", " "}}
+
+	assert.True(t, p.isNamespaceAllowed("team-a"))
+	assert.True(t, p.isNamespaceAllowed("default"))
+}
+
 func TestNamespaceLabelMatches(t *testing.T) {
 	p := &Processor{}
 	selector := "scan=true"

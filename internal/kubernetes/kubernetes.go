@@ -43,16 +43,6 @@ func NewClient(ignoreAnnotations bool, fallbackPullSecretName string) *KubeClien
 	return &KubeClient{Client: client, ignoreAnnotations: ignoreAnnotations, fallbackPullSecret: fallbackPullSecret}
 }
 
-func (client *KubeClient) StartPodInformer(podLabelSelector string, handler cache.ResourceEventHandlerFuncs) (cache.SharedIndexInformer, error) {
-	informer := client.Client.CreatePodInformer(podLabelSelector)
-	_, err := informer.AddEventHandler(handler)
-	if err != nil {
-		return nil, err
-	}
-
-	return informer, informer.SetTransform(transformPod)
-}
-
 // transformPod strips the cached pod to what the processor reads. The containers' names and
 // images stay: libk8soci takes the image reference from the spec, because the status holds the
 // runtime's local image ID for images pulled by digest (containerd) and loses the tag.

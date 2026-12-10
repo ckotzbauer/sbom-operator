@@ -34,6 +34,10 @@ func newRootCmd() *cobra.Command {
 			if err := libstandard.DefaultInitializer(internal.OperatorConfig, cmd, "sbom-operator"); err != nil {
 				return err
 			}
+			// Fail fast in both modes (informer and cron) instead of failing on every run.
+			if len(kubernetes.NormalizeNamespaces(internal.OperatorConfig.Namespaces)) > 0 && internal.OperatorConfig.NamespaceLabelSelector != "" {
+				logrus.Fatal("The options namespaces and namespace-label-selector cannot be combined.")
+			}
 			// Resolve format-version through the single unified entry point.
 			// Both daemon and informer paths receive the same resolved value.
 			fv := syft.ResolveFormatVersionWithFamily(
@@ -106,6 +110,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.PersistentFlags().String(internal.ConfigKeyGitHubAppInstallationId, "", "GitHub App Installation ID (for authentication).")
 	rootCmd.PersistentFlags().String(internal.ConfigKeyPodLabelSelector, "", "Kubernetes Label-Selector for pods.")
 	rootCmd.PersistentFlags().String(internal.ConfigKeyNamespaceLabelSelector, "", "Kubernetes Label-Selector for namespaces.")
+	rootCmd.PersistentFlags().StringSlice(internal.ConfigKeyNamespaces, []string{}, "Kubernetes namespaces to scan. Only needs permissions on these namespaces (no cluster-wide access). Cannot be combined with namespace-label-selector.")
 	rootCmd.PersistentFlags().Bool(internal.ConfigKeyDeleteOrphanImages, true, "Set to false to disable automatic removal of orphan images")
 	rootCmd.PersistentFlags().String(internal.ConfigKeyDependencyTrackBaseUrl, "", "Dependency-Track base URL, e.g. 'https://dtrack.example.com'")
 	rootCmd.PersistentFlags().String(internal.ConfigKeyDependencyTrackApiKey, "", "Dependency-Track API key")

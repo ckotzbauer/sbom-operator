@@ -84,7 +84,30 @@ func (p *Processor) runCtx() context.Context {
 	return p.ctx
 }
 
+// podInformer is the part of an informer the processor needs. It is implemented by a single
+// cache.SharedIndexInformer and by kubernetes.PodInformers (one informer per namespace).
+type podInformer interface {
+	Run(stopCh <-chan struct{})
+	HasSynced() bool
+	GetStore() cache.Store
+}
+
 func (p *Processor) ListenForPods() {
+	// Static namespace list: one pod informer per namespace, no cluster-wide permissions needed.
+	staticNamespaces := kubernetes.NormalizeNamespaces(internal.OperatorConfig.Namespaces)
+	if len(staticNamespaces) > 0 {
+		if err := p.K8s.CheckPodAccess(staticNamespaces, true); err != nil {
+			logrus.WithError(err).Fatal("Missing permissions for the configured namespaces.")
+			return
+		}
+
+		for _, ns := range staticNamespaces {
+			p.allowedNamespaces[ns] = true
+		}
+
+		logrus.Infof("Watching pods in the namespaces: %s", strings.Join(staticNamespaces, ", "))
+	}
+
 	// Load allowed namespaces based on namespace-label-selector
 	namespaceSelector := internal.OperatorConfig.NamespaceLabelSelector
 	if namespaceSelector != "" {
@@ -142,12 +165,12 @@ func (p *Processor) ListenForPods() {
 			logrus.Info("Starting namespace informer")
 			namespaceInformer.Run(make(chan struct{}))
 		}()
-	} else {
+	} else if len(staticNamespaces) == 0 {
 		logrus.Debug("No namespace-label-selector configured, all namespaces will be processed")
 	}
 
-	var informer cache.SharedIndexInformer
-	informer, err := p.K8s.StartPodInformer(internal.OperatorConfig.PodLabelSelector, cache.ResourceEventHandlerFuncs{
+	var informer podInformer
+	informer, err := p.K8s.StartPodInformers(staticNamespaces, internal.OperatorConfig.PodLabelSelector, cache.ResourceEventHandlerFuncs{
 		UpdateFunc: func(old, new interface{}) {
 			oldPod := old.(*corev1.Pod)
 			newPod := new.(*corev1.Pod)
@@ -227,7 +250,7 @@ func (p *Processor) ListenForPods() {
 // retryFailedScans rescans all pods that still have unannotated containers,
 // i.e. containers whose previous scan or upload failed. Annotated containers
 // and images cached in imageMap are skipped inside scanPod.
-func (p *Processor) retryFailedScans(informer cache.SharedIndexInformer, interval time.Duration) {
+func (p *Processor) retryFailedScans(informer podInformer, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -254,8 +277,8 @@ func (p *Processor) retryFailedScans(informer cache.SharedIndexInformer, interva
 }
 
 func (p *Processor) isNamespaceAllowed(namespace string) bool {
-	// If no namespace selector is configured, allow all namespaces
-	if internal.OperatorConfig.NamespaceLabelSelector == "" {
+	// If neither a namespace selector nor a namespace list is configured, allow all namespaces
+	if internal.OperatorConfig.NamespaceLabelSelector == "" && !kubernetes.HasNamespaces(internal.OperatorConfig.Namespaces) {
 		return true
 	}
 
@@ -1177,7 +1200,7 @@ func (p *Processor) handleOrphanImages(t target.Target, images []*target.TargetI
 	}
 }
 
-func (p *Processor) runInformerAsync(informer cache.SharedIndexInformer, reconcileInterval time.Duration) {
+func (p *Processor) runInformerAsync(informer podInformer, reconcileInterval time.Duration) {
 	// p.ctx is written before the informer handlers, retryFailedScans, and reconcileLoop, its only readers, start.
 	ctx, cancel := context.WithCancel(context.Background())
 	p.ctx = ctx
@@ -1235,7 +1258,7 @@ func (p *Processor) runInformerAsync(informer cache.SharedIndexInformer, reconci
 // reconcileLoop periodically compares running cluster pods against all targets
 // to heal external drift (e.g. projects deactivated or deleted directly in
 // Dependency-Track) and clean up any missed orphans.
-func (p *Processor) reconcileLoop(informer cache.SharedIndexInformer, interval time.Duration) {
+func (p *Processor) reconcileLoop(informer podInformer, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -1249,7 +1272,7 @@ func (p *Processor) reconcileLoop(informer cache.SharedIndexInformer, interval t
 	}
 }
 
-func (p *Processor) reconcileInformer(informer cache.SharedIndexInformer) {
+func (p *Processor) reconcileInformer(informer podInformer) {
 	p.scanMu.Lock()
 	defer p.scanMu.Unlock()
 
@@ -1322,7 +1345,7 @@ func (p *Processor) reconcilePods(validPods []libk8s.PodInfo) {
 	p.executeSyftScansInternal(missingPods, allImages, drift, preloaded, allTargetsLoaded)
 }
 
-func (p *Processor) collectValidPods(informer cache.SharedIndexInformer) []libk8s.PodInfo {
+func (p *Processor) collectValidPods(informer podInformer) []libk8s.PodInfo {
 	pods := informer.GetStore().List()
 	validPods := make([]libk8s.PodInfo, 0, len(pods))
 	for _, po := range pods {

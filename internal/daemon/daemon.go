@@ -29,6 +29,11 @@ func Start(cronTime string, appVersion string, resolvedFormat *syft.FormatVersio
 	sy := syft.New(internal.OperatorConfig.Format, libstandard.ToMap(internal.OperatorConfig.RegistryProxies), appVersion, resolvedFormat, internal.OperatorConfig.StripCpes)
 	processor := processor.New(k8s, sy)
 
+	// Fail fast like the informer mode does, instead of failing on every scheduled run.
+	if err := checkNamespaceAccess(k8s); err != nil {
+		logrus.WithError(err).Fatal("Missing permissions for the configured namespaces.")
+	}
+
 	cs := CronService{cron: cr, processor: processor}
 	cs.printNextExecution()
 
@@ -85,8 +90,16 @@ func (c *CronService) runBackgroundService() {
 		}
 	}
 
+	// Pods that cannot be listed are only logged by the pod loader and would look like pods that are gone.
+	// The orphan cleanup would then purge their images from the targets, so the run is skipped instead.
+	if err := checkNamespaceAccess(c.processor.K8s); err != nil {
+		logrus.WithError(err).Error("Missing permissions for the configured namespaces, skip this run to not remove images from the targets.")
+		c.printNextExecution()
+		return
+	}
+
 	namespaceSelector := internal.OperatorConfig.NamespaceLabelSelector
-	namespaces, err := c.processor.K8s.Client.ListNamespaces(namespaceSelector)
+	namespaces, err := c.processor.K8s.ResolveNamespaces(internal.OperatorConfig.Namespaces, namespaceSelector)
 	if err != nil {
 		logrus.WithError(err).Errorf("failed to list namespaces with selector: %s, abort background-service", namespaceSelector)
 		return
@@ -97,4 +110,15 @@ func (c *CronService) runBackgroundService() {
 	c.processor.ProcessAllPods(pods, allImages)
 
 	c.printNextExecution()
+}
+
+// checkNamespaceAccess verifies the access to the configured static namespaces (cron mode needs list and
+// update, no watch). Without a static namespace list there is nothing to check.
+func checkNamespaceAccess(k8s *kubernetes.KubeClient) error {
+	namespaces := kubernetes.NormalizeNamespaces(internal.OperatorConfig.Namespaces)
+	if len(namespaces) == 0 {
+		return nil
+	}
+
+	return k8s.CheckPodAccess(namespaces, false)
 }
