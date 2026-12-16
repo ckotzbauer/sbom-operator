@@ -1,3 +1,21 @@
+## Version 0.52.0 (2026-12-16)
+
+### Features and improvements
+
+* [[`f4230f8e`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/f4230f8e)] - **feat**: add anonymous-registries config to skip pull-secret auth for scannable registry hosts (#1162)
+* [[`43945fe5`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/43945fe5)] - **feat**: add namespaces option to run with namespace-scoped permissions (#1160)
+* [[`a7108515`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/a7108515)] - **feat**: Allow setting dtrack parent project via name (#1158)
+
+### Dependency updates
+
+* [[`08c7cc77`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/08c7cc77)] - **deps**: update aws-sdk-go-v2 monorepo (#1164)
+* [[`fbffec33`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/fbffec33)] - **deps**: update ckotzbauer&#x2F;helm-charts digest to 64183df (#1163)
+
+### Common changes
+
+* [[`b937cb08`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/b937cb08)] - **dtrack**: make deployment-timestamp intervals consistent on rollback, restart and reconcile (#1159)
+
+
 ## Version 0.51.1 (2026-12-08)
 
 ### Dependency updates
