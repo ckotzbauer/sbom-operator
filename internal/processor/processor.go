@@ -781,7 +781,8 @@ func initTargets(k8s *kubernetes.KubeClient) []target.Target {
 			t := dtrack.NewDependencyTrackTarget(baseUrl, apiKey, podLabelTagMatcher, caCertFile, clientCertFile, clientKeyFile, k8sClusterId, k8sClusterIdMode, defaultParentProject, parentProjectAnnotationKey, projectNameAnnotationKey, useShortName, manageProjectActiveStatus, templateProjectName, deploymentTimestampsEnabled).
 				WithDeploymentGapTolerance(gapTolerance).
 				WithWorkloadIdentity(wifTokenFile, wifProvider, wifServiceAccount).
-				WithWorkloadIdentityJwtHeader(wifJwtHeader)
+				WithWorkloadIdentityJwtHeader(wifJwtHeader).
+				WithTemplatedTags(internal.OperatorConfig.DtrackTemplatedTags)
 			err = validateDtrackFormat(internal.OperatorConfig.Format, internal.OperatorConfig.FormatVersion)
 			if err == nil {
 				err = t.ValidateConfig()

@@ -47,6 +47,8 @@ type DependencyTrackTarget struct {
 	defaultParentProjectParsed *uuid.UUID
 	templateProjectName        string
 	parsedProjectTemplate      *template.Template
+	templatedTags              []string
+	parsedTagTemplates         []*template.Template
 	deploymentHistoryEnabled   bool
 	deploymentGapTolerance     time.Duration
 	wifTokenFile               string
@@ -95,6 +97,13 @@ func NewDependencyTrackTarget(baseUrl, apiKey, podLabelTagMatcher, caCertFile, c
 		deploymentHistoryEnabled:   deploymentHistoryEnabled,
 		deploymentGapTolerance:     DefaultDeploymentGapTolerance,
 	}
+}
+
+// WithTemplatedTags sets go templates of additional project tags, rendered with the same
+// fields as the project name template.
+func (g *DependencyTrackTarget) WithTemplatedTags(templates []string) *DependencyTrackTarget {
+	g.templatedTags = templates
+	return g
 }
 
 // WithDeploymentGapTolerance sets how long after the end of a closed deployment interval a
@@ -208,6 +217,14 @@ func (g *DependencyTrackTarget) ValidateConfig() error {
 			return fmt.Errorf("invalid global project name template %q: %w", g.templateProjectName, err)
 		}
 		g.parsedProjectTemplate = tmpl
+	}
+	g.parsedTagTemplates = nil
+	for _, t := range g.templatedTags {
+		tmpl, err := createTemplate("TagTemplate", t)
+		if err != nil {
+			return fmt.Errorf("invalid %s template %q: %w", internal.ConfigKeyDtrackTemplatedTags, t, err)
+		}
+		g.parsedTagTemplates = append(g.parsedTagTemplates, tmpl)
 	}
 	return nil
 }
@@ -585,6 +602,12 @@ func (g *DependencyTrackTarget) ProcessSbom(ctx context.Context, tctx *target.Ta
 		}
 	}
 
+	for _, tag := range g.renderTemplatedTags(tctx, projectName, version) {
+		if !containsTag(project.Tags, tag) {
+			project.Tags = append(project.Tags, dtrack.Tag{Name: tag})
+		}
+	}
+
 	if g.manageProjectActiveStatus {
 		project.Active = true
 		project.IsLatest = dtrack.OptionalBoolOf(true)
@@ -765,6 +788,26 @@ func extractTemplateData(ctx *target.TargetContext, containers []*kubernetes.Con
 		PredefinedName:    predefinedName,
 		PredefinedVersion: predefinedVersion,
 	}
+}
+
+// renderTemplatedTags renders the tag templates, skipping empty results and templates that fail.
+func (g *DependencyTrackTarget) renderTemplatedTags(ctx *target.TargetContext, projectName string, version string) []string {
+	if len(g.parsedTagTemplates) == 0 {
+		return nil
+	}
+	data := extractTemplateData(ctx, ctx.Containers, projectName, version)
+	tags := make([]string, 0, len(g.parsedTagTemplates))
+	for _, tmpl := range g.parsedTagTemplates {
+		var buf bytes.Buffer
+		if err := tmpl.Execute(&buf, data); err != nil {
+			logrus.WithError(err).Warnf("Failed to render tag template for image '%s'", ctx.Image.ImageID)
+			continue
+		}
+		if tag := strings.TrimSpace(buf.String()); tag != "" {
+			tags = append(tags, tag)
+		}
+	}
+	return tags
 }
 
 func createTemplate(templateName string, templateContent string) (*template.Template, error) {
