@@ -539,6 +539,8 @@ A parent project is required — either `--dtrack-parent-project-annotation-key`
 
 > **Note:** Requires Dependency Track v4.12.0+ for the `isLatest` field.
 
+> **Note:** In Dependency-Track `isLatest` is unique per project **name** across all parents. Setting it on a project takes the flag away from the current latest version of the same name, which requires access to that project. If it belongs to another team (e.g. the same image name under a different parent, managed by another operator), Dependency-Track rejects the whole update with `403`. In that case the operator logs a warning and retries the update without `isLatest`, so tags, `raw-image-id` and `active` are still persisted. The flag stays with the other project.
+
 > **Note:** Project deactivation and tag cleanup use the `PATCH /api/v1/project/{uuid}` endpoint, which requires **Dependency-Track 4.8 or newer**. `--dtrack-deployment-history` is opt-in (`false` by default).
 
 ---
@@ -595,7 +597,7 @@ KPI calculations like Mean Time to Remediation (MTTR) or SLA compliance can be d
 6. **Rolling releases of the same version:**
    If a project already exists (same name and version) but the pod runs a different image (`raw-image-id` tag differs, e.g. a new build of a `-SNAPSHOT` or `latest` version), this is a new release: the open interval ends when the new pod was created and a new one starts there (`start/new-pod-start,new-pod-start/..`). This works while the old pod is still terminating and ignores the gap tolerance. The signal is not used for projects shared with another cluster or namespace (`tag` modes), because `raw-image-id` is a single value overwritten by each of them. Syncing the same pod again does not split the interval twice.
 7. **Failing project updates:**
-   With `--dtrack-deployment-history` or `--dtrack-manage-project-active-status`, a failed update of the project (tags, `raw-image-id`) or of the interval property is returned as an error: the pod stays unannotated and is retried. Without these flags a failed project update is only logged, so API keys that may upload BOMs but not manage projects keep working.
+   With `--dtrack-deployment-history` or `--dtrack-manage-project-active-status`, a failed update of the project (tags, `raw-image-id`) or of the interval property is returned as an error: the pod stays unannotated and is retried. A `403` caused by `isLatest` (see above) is retried without `isLatest` first. Without these flags a failed project update is only logged, so API keys that may upload BOMs but not manage projects keep working.
 
 ---
  
