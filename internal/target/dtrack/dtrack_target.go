@@ -3,6 +3,7 @@ package dtrack
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -596,7 +597,18 @@ func (g *DependencyTrackTarget) ProcessSbom(ctx context.Context, tctx *target.Ta
 	// (safe: the upload is idempotent and so is the interval sync, see above).
 	// Without them only tags are lost. An API key that may upload BOMs but not manage projects must
 	// keep working, so the failure is only logged and the pod is annotated, as before.
-	if _, err = client.Project.Update(ctx, project); err != nil {
+	_, err = client.Project.Update(ctx, project)
+	if err != nil && project.IsLatest != nil && isForbidden(err) {
+		// isLatest is unique per project name across all parents in Dependency-Track. Taking over the
+		// flag requires access to the project that currently holds it. If that project belongs to
+		// another team (e.g. same image name under a different parent, managed by another operator),
+		// the whole update is rejected with 403 and the tags would be lost. Retry without isLatest so
+		// tags, raw-image-id and active are still persisted.
+		logrus.WithError(err).Warnf("Project '%s:%s': isLatest could not be taken over (the current latest version of this name is not accessible); retrying the update without isLatest", project.Name, project.Version)
+		project.IsLatest = nil
+		_, err = client.Project.Update(ctx, project)
+	}
+	if err != nil {
 		logrus.WithError(err).Errorf("Could not update project '%s:%s'", project.Name, project.Version)
 		if g.deploymentHistoryEnabled || g.manageProjectActiveStatus {
 			return err
@@ -1118,6 +1130,16 @@ func (g *DependencyTrackTarget) deactivateSiblingVersions(ctx context.Context, c
 		}
 		_ = g.handleProjectDeactivation(ctx, client, &sibling, &target.TargetImage{RegistryImage: img, Namespace: pod.PodNamespace, RemovedAt: replacedAt}, false)
 	}
+}
+
+// isForbidden reports whether err is a Dependency-Track API error with HTTP status 403.
+func isForbidden(err error) bool {
+	var apiErr *dtrack.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode == http.StatusForbidden
+	}
+	var apiErrVal dtrack.APIError
+	return errors.As(err, &apiErrVal) && apiErrVal.StatusCode == http.StatusForbidden
 }
 
 func getNameAndVersionFromString(input string, delimiter string) (string, string) {

@@ -984,6 +984,60 @@ func TestProcessSbomDeactivatesSiblings(t *testing.T) {
 	assert.Equal(t, []string{siblingUUID}, patchUUIDs)
 }
 
+// TestProcessSbomRetriesWithoutIsLatestOnForbidden verifies that a 403 on the project update
+// (isLatest is unique per project name; the current latest version belongs to another team) does
+// not lose the tags: the update is retried without isLatest.
+func TestProcessSbomRetriesWithoutIsLatestOnForbidden(t *testing.T) {
+	parent := "8c940608-8e62-431a-ac5d-2092b7c41372"
+
+	var updates []map[string]any
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v1/version" || r.URL.Path == "/api/version":
+			_, _ = w.Write([]byte(`{"version": "5.0.0"}`))
+		case r.URL.Path == "/api/v1/project/lookup":
+			_, _ = w.Write([]byte(`{"name": "library/alpine", "version": "3.14", "active": false, "uuid": "55555555-6666-7777-8888-999999999999", "parent": {"uuid": "` + parent + `"}}`))
+		case r.URL.Path == "/api/v1/bom":
+			_, _ = w.Write([]byte(`{"token": "tok"}`))
+		case r.URL.Path == "/api/v1/project" && r.Method == http.MethodPost:
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			updates = append(updates, body)
+			if _, ok := body["isLatest"]; ok {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"status":403,"title":"Unauthorized project access attempt"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{}`))
+		case r.URL.Path == "/api/v1/project":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer ts.Close()
+
+	g := NewDependencyTrackTarget(ts.URL, "apikey", "", "", "", "", "my-cluster", "tag", parent, "", "", true, true, "", false)
+	assert.NoError(t, g.ValidateConfig())
+	assert.NoError(t, g.Initialize())
+
+	ctx := &target.TargetContext{
+		Attestation: &oci.AttestationSbom{Sbom: "{}"},
+		Image:       &liboci.RegistryImage{ImageID: "alpine:3.14", Image: "alpine:3.14"},
+		Pod:         &libk8s_real.PodInfo{PodName: "p", PodNamespace: "default"},
+		Containers:  []*libk8s_real.ContainerInfo{{Name: "alpine"}},
+	}
+	assert.NoError(t, g.ProcessSbom(context.Background(), ctx))
+
+	if assert.Len(t, updates, 2) {
+		assert.Contains(t, updates[0], "isLatest")
+		assert.NotContains(t, updates[1], "isLatest")
+		assert.Equal(t, true, updates[1]["active"])
+		assert.Contains(t, updates[1], "tags")
+	}
+}
+
 // TestDeactivate verifies that Deactivate patches projects as inactive instead of
 // deleting them.
 func TestDeactivate(t *testing.T) {
