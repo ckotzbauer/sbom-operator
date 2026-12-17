@@ -354,6 +354,7 @@ not present in the cluster anymore are removed from the configured targets (exce
 | `dtrack-default-parent-project` | `false` | `""` | The default parent project that should be used, as UUID, `name` or `name:version` (see [below](#default-parent-project)). This is overwritten in case a parent project annotation is set and found |
 | `dtrack-use-short-name` | `false` | `""` | Use short image name (without registry) for project names |
 | `dtrack-templated-project-name` | `false` | `""` | The (default) project name using a go template. |
+| `dtrack-templated-tags` | `false` | `[]` | Additional project tags using go templates, see [Templated tags](#templated-tags). |
 | `dtrack-kubernetes-cluster-id-mode`| `false`| `"tag"` | Mode for using the kubernetes-cluster-id. Options: `"tag"` (adds cluster ID as a project tag) or `"prefix"` (prefixes the project name with the cluster ID). `"tag-namespace"` (Adds cluster ID and namespace as project tag, like `<kubernetes-cluster-id>/<cluster-namespace>`. Needed for a multi-namespace, multi-cluster setup, where the namespace in different clusters are same) |
 | `dtrack-parent-project-annotation-key` | `false` | `""` | Kubernetes pod annotation key to set parent project automatically, e.g. "my.pod.annotation" |
 | `dtrack-project-name-annotation-key` | `false` | `""` | Kubernetes pod annotation key to set custom dtrack project name automatically, e.g. "my.pod.annotation" |
@@ -437,7 +438,7 @@ For the Dependency-Track target, the operator resolves the project name and vers
  
 #### Available Template Fields (`TemplateData`)
 
-The following fields are available in both `--dtrack-templated-project-name` and pod annotations:
+The following fields are available in `--dtrack-templated-project-name`, `--dtrack-templated-tags` and pod annotations:
 
 | Field | Type | Description | Example |
 | :--- | :--- | :--- | :--- |
@@ -507,6 +508,15 @@ spec:
 *Result for `checkout-api`:* `shop-checkout-backend` (Version: `2.1.0`)
 *Result for `envoy-sidecar`:* `shop-checkout-default` (Version: `v1.29.0`)
 ---
+
+#### Templated tags
+
+`dtrack-templated-tags` adds a tag to the project for each template, rendered with the [template fields](#available-template-fields-templatedata). Empty results are skipped. Tags are only added, never removed: with one project per digest (`--dtrack-templated-project-name "{{.ImageId}}"`), the project collects every image tag the digest was deployed with. Templates are comma-separated: use backquotes for string literals (``{{trimPrefix `v` .Tag}}``).
+
+```yaml
+SBOM_DTRACK_TEMPLATED_TAGS: "image-tag={{.Tag}}"
+```
+*Result for `ghcr.io/my-org/order-service:1.4.2`:* tag `image-tag=1.4.2`
 
 #### Default parent project
 

@@ -34,6 +34,7 @@ type Config struct {
 	DtrackManageProjectActiveStatus  bool     `yaml:"dtrackManageProjectActiveStatus" env:"SBOM_DTRACK_MANAGE_PROJECT_ACTIVE_STATUS" flag:"dtrack-manage-project-active-status"`
 	DtrackKubernetesClusterIdMode    string   `yaml:"dtrackKubernetesClusterIdMode" env:"SBOM_DTRACK_KUBERNETES_CLUSTER_ID_MODE" flag:"dtrack-kubernetes-cluster-id-mode"`
 	DtrackTemplatedProjectName       string   `yaml:"dtrackTemplatedProjectName" env:"SBOM_DTRACK_TEMPLATED_PROJECT_NAME" flag:"dtrack-templated-project-name"`
+	DtrackTemplatedTags              []string `yaml:"dtrackTemplatedTags" env:"SBOM_DTRACK_TEMPLATED_TAGS" flag:"dtrack-templated-tags"`
 	DtrackDeploymentHistory          bool     `yaml:"dtrackDeploymentHistory" env:"SBOM_DTRACK_DEPLOYMENT_HISTORY" flag:"dtrack-deployment-history"`
 	DtrackDeploymentGapTolerance     string   `yaml:"dtrackDeploymentGapTolerance" env:"SBOM_DTRACK_DEPLOYMENT_GAP_TOLERANCE" flag:"dtrack-deployment-gap-tolerance"`
 	DtrackWifTokenFile               string   `yaml:"dtrackWifTokenFile" env:"SBOM_DTRACK_WIF_TOKEN_FILE" flag:"dtrack-wif-token-file"`
@@ -95,6 +96,7 @@ var (
 	ConfigKeyDependencyTrackUseShortName                     = "dtrack-use-short-name"
 	ConfigKeyDependencyTrackManageProjectActiveStatus        = "dtrack-manage-project-active-status"
 	ConfigKeyDtrackTemplatedProjectName                      = "dtrack-templated-project-name"
+	ConfigKeyDtrackTemplatedTags                             = "dtrack-templated-tags"
 	ConfigKeyDtrackDeploymentHistory                         = "dtrack-deployment-history"
 	ConfigKeyDtrackDeploymentGapTolerance                    = "dtrack-deployment-gap-tolerance"
 	ConfigKeyKubernetesClusterId                             = "kubernetes-cluster-id"
