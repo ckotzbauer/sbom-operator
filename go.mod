@@ -3,7 +3,7 @@ module github.com/ckotzbauer/sbom-operator
 go 1.26.8
 
 require (
-	github.com/DependencyTrack/client-go v0.19.0
+	github.com/DependencyTrack/client-go v0.20.0
 	github.com/Masterminds/sprig/v3 v3.3.0
 	github.com/anchore/stereoscope v0.4.2
 	github.com/anchore/syft v1.57.2
