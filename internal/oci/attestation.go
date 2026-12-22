@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	liboci "github.com/ckotzbauer/libk8soci/pkg/oci"
@@ -23,6 +24,7 @@ import (
 const (
 	ScopeAnnotationKey              string          = "dev.sigstore.sbom.scope"
 	ScopeAll                        string          = "all"
+	ScopeContainer                  string          = "container"
 	MediaTypeDsseEnvelope           types.MediaType = "application/vnd.dsse.envelope.v1+json"
 	MediaTypeInToto                 types.MediaType = "application/vnd.in-toto+json"
 	DockerReferenceTypeAnnotation                   = "vnd.docker.reference.type"
@@ -30,6 +32,14 @@ const (
 	DockerAttestationManifestType                   = "attestation-manifest"
 	InTotoPredicateTypeAnnotation                   = "in-toto.io/predicate-type"
 )
+
+// imageSbomScopes lists scopes that can replace a Syft image scan without changing their identity.
+var imageSbomScopes = [...]string{ScopeAll, ScopeContainer}
+
+// IsImageSbomScope reports whether a scope can replace a Syft image scan.
+func IsImageSbomScope(scope string) bool {
+	return slices.Contains(imageSbomScopes[:], scope)
+}
 
 // dsseEnvelope represents the outer Dead Simple Signing Envelope stored by cosign attest.
 type dsseEnvelope struct {
