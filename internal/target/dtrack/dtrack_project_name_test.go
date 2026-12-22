@@ -356,6 +356,34 @@ func TestIdentifyProjectNameAndVersion_ExtendedEdgeCases(t *testing.T) {
 	}
 }
 
+func TestIdentifyProjectNameAndVersionPreservesImageScopes(t *testing.T) {
+	image := &liboci.RegistryImage{Image: "ghcr.io/my-org/api:1.4.2"}
+	ctx := &target.TargetContext{Image: image, Attestation: &oci.AttestationSbom{}}
+
+	for _, tc := range []struct {
+		name          string
+		template      string
+		wantAll       string
+		wantContainer string
+	}{
+		{"default", "", "my-org/api", "my-org/api-container"},
+		{"scope template", "{{.ShortName}}/{{.SbomScope}}:{{.Tag}}", "my-org/api/all", "my-org/api/container"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := &DependencyTrackTarget{useShortName: true, templateProjectName: tc.template}
+			ctx.Attestation.Scope = oci.ScopeAll
+			name, version := g.identifyProjectNameAndVersion(ctx)
+			assert.Equal(t, tc.wantAll, name)
+			assert.Equal(t, "1.4.2", version)
+
+			ctx.Attestation.Scope = oci.ScopeContainer
+			name, version = g.identifyProjectNameAndVersion(ctx)
+			assert.Equal(t, tc.wantContainer, name)
+			assert.Equal(t, "1.4.2", version)
+		})
+	}
+}
+
 func TestIdentifyParentProjectUuid_ContainerSpecificPrecedence(t *testing.T) {
 	const parentKey = "sbom.operator/parent-project"
 	const validDigest = "sha256:f527a6118422b888c35162e0a7e2fb2febced4c85a23d96e1342f9edc2789fec"
