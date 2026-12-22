@@ -1,3 +1,17 @@
+## Version 0.53.0 (2026-12-22)
+
+### Dependency updates
+
+* [[`c0b9c807`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/c0b9c807)] - **deps**: update ckotzbauer&#x2F;helm-charts digest to 06a9ee9 (#1170)
+* [[`4fcfa9dd`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/4fcfa9dd)] - **deps**: update module github.com&#x2F;anchore&#x2F;syft to v1.58.0 (#1172)
+* [[`11f68548`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/11f68548)] - **deps**: update ckotzbauer&#x2F;sbom-operator digest to 484b0a1 (#1155)
+
+### Common changes
+
+* [[`484b0a15`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/484b0a15)] - **dtrack**: add templated project tags (#1168)
+* [[`22120386`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/22120386)] - **dtrack**: retry project update without isLatest on 403 (#1167)
+
+
 ## Version 0.52.0 (2026-12-16)
 
 ### Features and improvements
