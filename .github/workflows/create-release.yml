@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   release:
-    uses: ckotzbauer/actions-toolkit/.github/workflows/toolkit-release-goreleaser.yml@6e7ef592313184986c690f8b3951e51e091e51a2 # 0.58.4
+    uses: ckotzbauer/actions-toolkit/.github/workflows/toolkit-release-goreleaser.yml@0a9b51afdf77a76bcb02a4130c35145c6a2aa693 # 0.58.5
     with:
       version: ${{ github.event.inputs.version }}
       docker-platforms: linux/amd64,linux/arm64
