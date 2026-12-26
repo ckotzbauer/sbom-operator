@@ -30,7 +30,7 @@ jobs:
       ghcr-password: ${{ secrets.GHCR_PASSWORD }}
 
   job-image-vcn:
-    uses: ckotzbauer/sbom-operator/.github/workflows/release-job-image.yml@6942350cfff77d55d75a07fce0a20d3234b7a106 # main
+    uses: ckotzbauer/sbom-operator/.github/workflows/release-job-image.yml@28c8772d3468cbcbdbc4e3dbf2ff698d86db219a # main
     needs: [release]
     with:
       version: ${{ github.event.inputs.version }}
