@@ -445,7 +445,7 @@ func (p *Processor) scanPodTargets(pod libk8s.PodInfo, forceRescan bool, only ma
 		}
 		if len(attestations) == 0 {
 			// Image has not been scanned in any namespace yet -> fetch OCI or run Syft
-			foundDefaultScopeSbom := false
+			foundImageSbom := false
 			if internal.OperatorConfig.FetchOciAttestations {
 				logrus.Tracef("Starting to fetch SBOM attestations")
 				fetchedAttestations, err := oci.FetchSbomAttestations(
@@ -456,17 +456,14 @@ func (p *Processor) scanPodTargets(pod libk8s.PodInfo, forceRescan bool, only ma
 				if err != nil {
 					logrus.WithError(err).Warnf("Could not fetch OCI attestations for image %s", imgID)
 				} else {
-					for _, attestation := range fetchedAttestations {
-						if attestation.Scope == oci.ScopeAll {
-							foundDefaultScopeSbom = true
-							logrus.Debugf("Found attestation for image with MediaType: %s. Skipping Syft scan...", attestation.MediaType)
-						}
-						attestations = append(attestations, attestation)
+					attestations, foundImageSbom = selectImageSboms(fetchedAttestations)
+					if foundImageSbom {
+						logrus.Debugf("Found OCI image SBOM for %s. Skipping initial Syft scan", imgID)
 					}
 				}
 			}
 
-			if !foundDefaultScopeSbom {
+			if !foundImageSbom {
 				sbom, err := p.sy.ExecuteSyft(image, resolveSyftCatalogers(attestations))
 				if err != nil {
 					logrus.WithError(err).Debugf("Scan of image %s failed and will be retried", imgID)
@@ -507,7 +504,7 @@ func (p *Processor) scanPodTargets(pod libk8s.PodInfo, forceRescan bool, only ma
 					err = t.ProcessSbom(p.runCtx(), ctx)
 				}
 				switch {
-				case errors.Is(err, target.ErrUnsupportedSbom) && att.Scope == oci.ScopeAll:
+				case errors.Is(err, target.ErrUnsupportedSbom) && oci.IsImageSbomScope(att.Scope):
 					if rejected[t] == nil {
 						rejected[t] = err
 					}
@@ -517,7 +514,7 @@ func (p *Processor) scanPodTargets(pod libk8s.PodInfo, forceRescan bool, only ma
 				case err != nil:
 					imageErr = true
 					logrus.WithError(err).Warnf("Upload of image %s failed and will be retried", imgID)
-				case att.Scope == oci.ScopeAll:
+				case oci.IsImageSbomScope(att.Scope):
 					accepted[t] = true
 				}
 			}
@@ -579,6 +576,21 @@ func (p *Processor) scanPodTargets(pod libk8s.PodInfo, forceRescan bool, only ma
 	}
 }
 
+// selectImageSboms retains the original scope of every fetched SBOM and reports
+// whether any attachment can replace the initial Syft scan.
+func selectImageSboms(fetched []*oci.AttestationSbom) ([]*oci.AttestationSbom, bool) {
+	selected := make([]*oci.AttestationSbom, 0, len(fetched))
+	hasImageSbom := false
+	for _, att := range fetched {
+		if att == nil {
+			continue
+		}
+		hasImageSbom = hasImageSbom || oci.IsImageSbomScope(att.Scope)
+		selected = append(selected, att)
+	}
+	return selected, hasImageSbom
+}
+
 type scopeCatalogerRule struct {
 	scopePattern string
 	catalogers   []string
@@ -624,7 +636,7 @@ func parseScopeCatalogerRules(rawRules []string) []scopeCatalogerRule {
 func scopedAttestations(attestations []*oci.AttestationSbom) []*oci.AttestationSbom {
 	scoped := make([]*oci.AttestationSbom, 0, len(attestations))
 	for _, att := range attestations {
-		if att != nil && att.Scope != oci.ScopeAll {
+		if att != nil && !oci.IsImageSbomScope(att.Scope) {
 			scoped = append(scoped, att)
 		}
 	}

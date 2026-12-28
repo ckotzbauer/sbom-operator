@@ -1472,3 +1472,79 @@ func TestWarnOrphanFlagConflict(t *testing.T) {
 	assert.Equal(t, logrus.WarnLevel, hook.LastEntry().Level)
 	assert.Contains(t, hook.LastEntry().Message, "deactivated and NOT deleted")
 }
+
+func TestSelectImageSboms(t *testing.T) {
+	container := &internaloci.AttestationSbom{Scope: internaloci.ScopeContainer, MediaType: internaloci.CycloneDXJSONMediaType, Sbom: "{container}"}
+	app := &internaloci.AttestationSbom{Scope: "application", MediaType: internaloci.CycloneDXJSONMediaType, Sbom: "{app}"}
+
+	t.Run("container replaces the scan but retains its scope", func(t *testing.T) {
+		selected, coversImage := selectImageSboms([]*internaloci.AttestationSbom{nil, app, container})
+		require.True(t, coversImage)
+		require.Len(t, selected, 2)
+		assert.Same(t, app, selected[0])
+		assert.Same(t, container, selected[1])
+		assert.Equal(t, internaloci.ScopeContainer, selected[1].Scope)
+	})
+
+	t.Run("both image scopes are kept even with identical contents", func(t *testing.T) {
+		all := *container
+		all.Scope = internaloci.ScopeAll
+		selected, coversImage := selectImageSboms([]*internaloci.AttestationSbom{container, app, &all})
+		assert.True(t, coversImage)
+		assert.Equal(t, []*internaloci.AttestationSbom{container, app, &all}, selected)
+	})
+
+	t.Run("application alone still needs an image scan", func(t *testing.T) {
+		selected, coversImage := selectImageSboms([]*internaloci.AttestationSbom{app})
+		assert.False(t, coversImage)
+		assert.Equal(t, []*internaloci.AttestationSbom{app}, selected)
+	})
+}
+
+func TestScanPodProcessesAllAndContainerWithoutSyft(t *testing.T) {
+	for _, mediaType := range []types.MediaType{internaloci.CycloneDXJSONMediaType, internaloci.SPDXJSONMediaType} {
+		t.Run(string(mediaType), func(t *testing.T) {
+			pod := podWith("pod-a", "prod", "img")
+			kc, updated := fakeKubeClient(t, pod)
+			sc := &fakeScanner{sbom: "{syft}"}
+			all := &internaloci.AttestationSbom{Scope: internaloci.ScopeAll, MediaType: mediaType, Sbom: "{all}"}
+			container := &internaloci.AttestationSbom{Scope: internaloci.ScopeContainer, MediaType: internaloci.CycloneDXJSONMediaType, Sbom: "{container}"}
+			p, dt, cm := fallbackProcessor(kc, sc, all, container)
+
+			p.scanPod(podInfo(pod))
+
+			assert.Zero(t, sc.calls)
+			assert.Equal(t, []*internaloci.AttestationSbom{all, container}, dt.received)
+			assert.Equal(t, []*internaloci.AttestationSbom{all, container}, cm.received)
+			assert.Equal(t, "img", updated["pod-a"].Annotations[annotationC1])
+		})
+	}
+}
+
+func TestScanPodContainerImageSbomTargetFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		mediaType types.MediaType
+		calls     int
+		want      []string
+	}{
+		{"accepted", internaloci.CycloneDXJSONMediaType, 0, []string{"{container}"}},
+		{"rejected", internaloci.SPDXJSONMediaType, 1, []string{"{container}", "{syft}"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := podWith("pod-a", "prod", "img")
+			kc, updated := fakeKubeClient(t, pod)
+			sc := &fakeScanner{sbom: "{syft}"}
+			selected, coversImage := selectImageSboms([]*internaloci.AttestationSbom{{Scope: internaloci.ScopeContainer, MediaType: tc.mediaType, Sbom: "{container}"}})
+			require.True(t, coversImage)
+			p, dt, cm := fallbackProcessor(kc, sc, selected...)
+
+			p.scanPod(podInfo(pod))
+
+			assert.Equal(t, tc.calls, sc.calls)
+			assert.Equal(t, tc.want, sbomsOf(dt.received))
+			assert.Equal(t, []string{"{container}"}, sbomsOf(cm.received))
+			assert.Equal(t, "img", updated["pod-a"].Annotations[annotationC1])
+		})
+	}
+}
