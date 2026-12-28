@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   gosec:
-    uses: ckotzbauer/actions-toolkit/.github/workflows/toolkit-lint.yml@6e7ef592313184986c690f8b3951e51e091e51a2 # 0.58.4
+    uses: ckotzbauer/actions-toolkit/.github/workflows/toolkit-lint.yml@0a9b51afdf77a76bcb02a4130c35145c6a2aa693 # 0.58.5
     with:
       install-go: true
       go-version: "1.26"
@@ -21,7 +21,7 @@ jobs:
         make lintsec
 
   golint:
-    uses: ckotzbauer/actions-toolkit/.github/workflows/toolkit-lint.yml@6e7ef592313184986c690f8b3951e51e091e51a2 # 0.58.4
+    uses: ckotzbauer/actions-toolkit/.github/workflows/toolkit-lint.yml@0a9b51afdf77a76bcb02a4130c35145c6a2aa693 # 0.58.5
     with:
       install-go: true
       go-version: "1.26"
