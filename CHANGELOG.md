@@ -1,3 +1,17 @@
+## Version 0.53.1 (2026-12-29)
+
+### Bug fixes
+
+* [[`32800fb4`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/32800fb4)] - **fix**: keep library&#x2F; namespace when using registry proxy (#1182)
+
+### Dependency updates
+
+* [[`e23088f7`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/e23088f7)] - **deps**: update ckotzbauer&#x2F;sbom-operator digest to 9b51a6f (#1180)
+* [[`9b51a6fe`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/9b51a6fe)] - **deps**: update ckotzbauer&#x2F;sbom-operator digest to 28c8772 (#1179)
+* [[`28c8772d`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/28c8772d)] - **deps**: update aws-sdk-go-v2 monorepo (#1166)
+* [[`249fe9a4`](https://github.com/ckotzbauer&#x2F;sbom-operator/commit/249fe9a4)] - **deps**: update ckotzbauer&#x2F;sbom-operator digest to 6942350 (#1174)
+
+
 ## Version 0.53.0 (2026-12-22)
 
 ### Dependency updates
