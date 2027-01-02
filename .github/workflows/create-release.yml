@@ -65,7 +65,7 @@ jobs:
 
   bump-chart:
     needs: [get-digest]
-    uses: ckotzbauer/helm-charts/.github/workflows/bump-chart.yaml@06a9ee92780f61bce3fa729c1bb85dd30612c528 # main
+    uses: ckotzbauer/helm-charts/.github/workflows/bump-chart.yaml@78facc7b3d63df26a3a9033b714b4039ac21e86a # main
     with:
       chart: sbom-operator
       app-version: ${{ github.event.inputs.version }}
